@@ -3,22 +3,75 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>منظومة الحسابات السياحية الشاملة المتطورة</title>
+  <title>LOOK ATEGYPT TOURS — The Luxury DMC of Egypt | منظومة الحسابات السياحية</title>
   <!-- مكتبة Excel -->
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <!-- مكتبة PDF -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+  <!-- مكتبة الرسوم البيانية (صفحة تحليل البيانات) -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
   
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=20261026h">
 </head>
 <body>
 
-<div id="appScreen">
+<!-- ================= LOGIN SCREEN (ROLE-BASED ACCESS) ================= -->
+<div id="loginScreen" class="login-screen">
+  <div class="login-card">
+    <div class="login-logo">
+      <img src="logo.jpg" alt="LOOK ATEGYPT TOURS — The Luxury DMC of Egypt">
+      <div class="company-tagline">The Luxury DMC of Egypt</div>
+    </div>
+    <p data-i18n="login_subtitle">اختر نوع الدخول للمتابعة</p>
+    <div class="login-roles">
+      <button class="login-role-btn" id="roleAdminBtn" onclick="selectLoginRole('admin')">
+        <span class="login-role-icon">
+          <svg class="calc-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="4.5" y="2.5" width="15" height="19" rx="2.5"/>
+            <rect x="7.5" y="5.5" width="9" height="3.2" rx="0.8"/>
+            <circle cx="8.6" cy="12.3" r="0.55" fill="currentColor" stroke="none"/>
+            <circle cx="12" cy="12.3" r="0.55" fill="currentColor" stroke="none"/>
+            <circle cx="15.4" cy="12.3" r="0.55" fill="currentColor" stroke="none"/>
+            <circle cx="8.6" cy="15.6" r="0.55" fill="currentColor" stroke="none"/>
+            <circle cx="12" cy="15.6" r="0.55" fill="currentColor" stroke="none"/>
+            <circle cx="15.4" cy="15.6" r="0.55" fill="currentColor" stroke="none"/>
+            <circle cx="8.6" cy="18.9" r="0.55" fill="currentColor" stroke="none"/>
+            <circle cx="12" cy="18.9" r="0.55" fill="currentColor" stroke="none"/>
+            <circle cx="15.4" cy="18.9" r="0.55" fill="currentColor" stroke="none"/>
+          </svg>
+        </span>
+        <span data-i18n="login_role_admin">الحسابات</span>
+      </button>
+      <button class="login-role-btn" id="roleTourismBtn" onclick="selectLoginRole('tourism')">
+        <span class="login-role-icon">🌍</span>
+        <span data-i18n="login_role_tourism">السياحة</span>
+      </button>
+    </div>
+    <div id="loginPinWrap" style="display:none;">
+      <input type="password" id="loginPinInput" autocomplete="off"
+             data-i18n-placeholder="login_pin_placeholder" placeholder="أدخل رمز الدخول"
+             style="text-align:center; font-size:20px; letter-spacing:3px; font-weight:800;"
+             onkeydown="if(event.key==='Enter'){submitLogin();}">
+      <div id="loginError" data-i18n="login_error" style="display:none; color:#dc2626; font-weight:700; font-size:13px; margin-top:10px;">رمز الدخول غير صحيح</div>
+      <button class="submit-btn" style="width:100%; margin-top:18px; padding:14px;" onclick="submitLogin()" data-i18n="btn_enter">دخول</button>
+    </div>
+  </div>
+</div>
+
+<div id="appScreen" style="display:none;">
   <div class="header">
-    <h2 data-i18n="header_title">📊 منظومة الحسابات والتصفية السياحية المتقدمة</h2>
+    <div class="header-brand-wrap">
+      <div class="company-brand">
+        <img src="logo.jpg" alt="LOOK ATEGYPT TOURS" class="header-logo">
+        <span class="company-tagline">The Luxury DMC of Egypt</span>
+      </div>
+      <div class="company-divider"></div>
+      <h2 data-i18n="header_title">📊 منظومة الحسابات والتصفية السياحية المتقدمة</h2>
+    </div>
     <div style="display:flex; align-items:center; gap:12px;">
       <div class="user-email" data-i18n="header_subtitle">🔓 وضع المستقل | الإدارة العامة</div>
       <button id="langToggleBtn" onclick="toggleLanguage()" style="background:#ffffff22; color:#fff; border:1px solid #ffffff55; border-radius:8px; padding:6px 14px; font-size:13px; font-weight:700; cursor:pointer;">EN</button>
+      <button onclick="logout()" data-i18n="login_logout" style="background:#dc2626; color:#fff; border:none; border-radius:8px; padding:8px 16px; font-size:13px; font-weight:700; cursor:pointer;">🚪 تسجيل الخروج</button>
     </div>
   </div>
 
@@ -26,6 +79,12 @@
     <div class="tabs-vertical">
       <button class="tab-btn active" onclick="openTab(event, 'masterDashboardTab')"><span data-i18n="nav_dashboard">📈 Dashboard الرئيسية</span></button>
 
+      <button class="tab-btn" id="tourismBtn" onclick="previewTourism()" style="background:linear-gradient(135deg,#0d9488,#0f766e); color:#fff;">
+        <span data-i18n="preview_tourism">🌍 معاينة قسم السياحة</span>
+        <span style="font-size:12px;">👁️</span>
+      </button>
+
+      <button class="tab-btn" id="auditBtn" onclick="openTab(event, 'auditTab'); App.openAuditPage();"><span data-i18n="nav_audit">🗑️ المحذوفات والتغييرات</span></button>
       <button class="tab-btn" id="accountsBtn" onclick="toggleAccountsMenu(event)">
         <span data-i18n="nav_accounts">🧮 الحسابات</span>
         <span id="accountsArrowIcon" style="font-size:12px;">▼</span>
@@ -48,7 +107,7 @@
           <button class="sub-tab-btn active" onclick="openSubTab(event, 'addCreditSubTab', 'creditTab')" data-i18n="sub_add_credit">1- تسجيل حركة</button>
           <button class="sub-tab-btn" onclick="openSubTab(event, 'creditRecordsSubTab', 'creditTab')" data-i18n="sub_credit_records">2- سجل العمليات</button>
           <button class="sub-tab-btn" onclick="openSubTab(event, 'creditSummarySubTab', 'creditTab')" data-i18n="sub_credit_summary">3- الملخص والـ Dashboard</button>
-          <button class="sub-tab-btn" onclick="openSubTab(event, 'creditStatementSubTab', 'creditTab')" data-i18n="sub_credit_statement">4- كشف الحساب المستقل</button>
+          <button class="sub-tab-btn" onclick="openSubTab(event, 'creditStatementSubTab', 'creditTab')" data-i18n="sub_credit_statement">4- كشف حساب</button>
         </div>
 
         <!-- قسم تصفية الأوبريتور -->
@@ -60,6 +119,7 @@
           <button class="sub-tab-btn active" onclick="openSubTab(event, 'addSettlementSubTab', 'settlementTab')" data-i18n="sub_add_settlement">1- إضافة تصفية ملف</button>
           <button class="sub-tab-btn" onclick="openSubTab(event, 'settlementListSubTab', 'settlementTab')" data-i18n="sub_settlement_list">2- سجل تصفيات الملفات</button>
           <button class="sub-tab-btn" onclick="openSubTab(event, 'settlementArchiveSubTab', 'settlementTab')" data-i18n="sub_settlement_archive">3- الأرشيف (التصفيات المعتمدة)</button>
+          <button class="sub-tab-btn" onclick="openSubTab(event, 'settlementAnalysisSubTab', 'settlementTab')">4- تحليل البيانات</button>
         </div>
 
         <button class="tab-btn" id="ticketsBtn" onclick="toggleTicketsMenu(event)">
@@ -67,9 +127,10 @@
           <span id="ticketsArrowIcon" style="font-size:12px;">▼</span>
         </button>
         <div id="ticketsSubMenu" class="sub-tabs-container" style="display:none;">
-          <button class="sub-tab-btn active" onclick="openSubTab(event, 'addTicketSubTab', 'ticketsTab')" data-i18n="sub_add_ticket">1- إضافة تذكرة مزار</button>
-          <button class="sub-tab-btn" onclick="openSubTab(event, 'ticketsListSubTab', 'ticketsTab')" data-i18n="sub_tickets_list">2- سجل التذاكر والمخزون</button>
-          <button class="sub-tab-btn" onclick="openSubTab(event, 'ticketsBalanceSubTab', 'ticketsTab')" data-i18n="sub_tickets_balance">3- أرصدة التذاكر</button>
+          <button class="sub-tab-btn" onclick="openSubTab(event, 'ticketAttractionsSubTab', 'ticketsTab')" data-i18n="sub_ticket_attractions">1- المزارات</button>
+          <button class="sub-tab-btn active" onclick="openSubTab(event, 'addTicketSubTab', 'ticketsTab')" data-i18n="sub_add_ticket">2- إضافة تذكرة مزار</button>
+          <button class="sub-tab-btn" onclick="openSubTab(event, 'ticketsListSubTab', 'ticketsTab')" data-i18n="sub_tickets_list">3- سجل التذاكر والمخزون</button>
+          <button class="sub-tab-btn" onclick="openSubTab(event, 'ticketsBalanceSubTab', 'ticketsTab')" data-i18n="sub_tickets_balance">4- أرصدة التذاكر</button>
         </div>
 
         <button class="tab-btn" id="shopsBtn" onclick="toggleShopsMenu(event)">
@@ -98,11 +159,62 @@
 
     <div class="main-content-area">
       
+      <!-- ================= سلة المحذوفات وسجل التغييرات ================= -->
+      <div id="auditTab" class="tab-content">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px; flex-wrap:wrap; gap:10px;">
+          <h3>🗑️ سلة المحذوفات وسجل التغييرات</h3>
+          <div class="form-group no-print" style="margin:0; min-width:260px;">
+            <label style="display:block; margin-bottom:4px;">اسم المستخدم (بيتسجل مع أي تعديل أو حذف)</label>
+            <input type="text" id="actorNameInput" placeholder="اكتب اسمك..." onchange="App.saveActorName()">
+          </div>
+        </div>
+        <div class="btn-group no-print" style="margin-bottom:15px;">
+          <button class="submit-btn" id="auditPaneTrashBtn" onclick="App.switchAuditPane('trash')">🗑️ المحذوفات</button>
+          <button class="print-btn" id="auditPaneLogBtn" onclick="App.switchAuditPane('log')">📜 سجل التغييرات</button>
+          <button class="print-btn" onclick="App.openAuditPage()">🔄 تحديث</button>
+        </div>
+
+        <div id="auditPaneTrash">
+          <p style="color:#64748b; font-size:13px; margin:0 0 10px;">أي سجل بتحذفه من أي قسم بيروح هنا، وتقدر ترجّعه في أي وقت.</p>
+          <div class="form-row no-print">
+            <div class="form-group"><label>القسم</label><select id="trashSectionFilter" onchange="App.renderTrash()"><option value="">كل الأقسام</option></select></div>
+            <div class="form-group"><label>بحث</label><input type="text" id="trashSearch" placeholder="🔍 بحث في المحذوفات..." oninput="App.renderTrash()"></div>
+          </div>
+          <div class="table-wrapper">
+            <table id="trashTable">
+              <thead><tr><th>#</th><th>القسم</th><th>البيان</th><th>تاريخ الحذف</th><th>حذفه</th><th class="no-print">إجراء</th></tr></thead>
+              <tbody id="trashTableBody"><tr><td colspan="6" style="text-align:center;">جاري التحميل...</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="auditPaneLog" style="display:none;">
+          <p style="color:#64748b; font-size:13px; margin:0 0 10px;">آخر 300 تعديل أو حذف أو استرجاع، بقيمة قبل وبعد لكل حقل اتغيّر. الاسم المسجل هو اللي كتبه الموظف في الخانة اللي فوق، لحد ما نضيف حسابات حقيقية.</p>
+          <div class="form-row no-print">
+            <div class="form-group"><label>القسم</label><select id="auditSectionFilter" onchange="App.renderAuditLog()"><option value="">كل الأقسام</option></select></div>
+            <div class="form-group"><label>الإجراء</label>
+              <select id="auditActionFilter" onchange="App.renderAuditLog()">
+                <option value="">الكل</option><option value="update">تعديل</option><option value="delete">حذف</option><option value="restore">استرجاع</option>
+              </select>
+            </div>
+            <div class="form-group"><label>بحث</label><input type="text" id="auditSearch" placeholder="🔍 بحث بالبيان أو الشخص..." oninput="App.renderAuditLog()"></div>
+          </div>
+          <div class="table-wrapper">
+            <table id="auditTable">
+              <thead><tr><th>التاريخ والوقت</th><th>القسم</th><th>الإجراء</th><th>البيان</th><th>التفاصيل (قبل ← بعد)</th><th>بواسطة</th></tr></thead>
+              <tbody id="auditTableBody"><tr><td colspan="6" style="text-align:center;">جاري التحميل...</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
       <!-- ================= MASTER DASHBOARD TAB ================= -->
       <div id="masterDashboardTab" class="tab-content active">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px;">
           <h3 data-i18n="dash_title">📈 Dashboard العامة المتقدمة</h3>
-          <button class="pdf-btn no-print" onclick="downloadMasterDashboardPDF()" data-i18n="dash_pdf_btn">📄 تقرير PDF شامل</button>
+          <div class="btn-group no-print" style="margin:0;">
+            <button class="pdf-btn" onclick="downloadMasterDashboardPDF()" data-i18n="dash_pdf_btn">📄 تقرير PDF شامل</button>
+          </div>
         </div>
 
         <div id="printableMasterDashboard">
@@ -269,7 +381,7 @@
           <div id="printableArea">
             <div class="pdf-report-header">
               <h2>تقرير ملخص أرصدة الكريديت</h2>
-              <p>منظومة الحسابات السياحية</p>
+              <p>LOOK ATEGYPT TOURS — The Luxury DMC of Egypt</p>
             </div>
             <div class="dashboard-grid">
               <div class="dash-card" style="border-right:4px solid #16a34a;background:#f0fdf4;"><span class="dash-card-title" style="color:#166534;">إجمالي المدين</span><div class="dash-card-value currency-breakdown" id="dashTotalDeposits" style="color:#15803d;">0</div></div>
@@ -283,6 +395,12 @@
 
         <div id="creditStatementSubTab" class="sub-tab-content">
           <div class="statement-container">
+            <div class="statement-search-bar no-print" style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:15px;">
+              <button type="button" class="btn-search" id="statementSearchToggleBtn" onclick="openStatementSearchModal()">بحث <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="7"/><line x1="21" y1="21" x2="15.5" y2="15.5"/></svg></button>
+              <span id="statementActiveFilter" class="active-filter-chip no-print" style="display:none;"></span>
+            </div>
+
+            <div id="statementResultsWrap" style="display:none;">
             <div class="statement-header-banner">
               <div>
                 <h2 style="margin:0; font-size:24px;">📄 كشف الحساب التفصيلي المستقل</h2>
@@ -290,48 +408,9 @@
               </div>
             </div>
 
-            <div class="filter-panel no-print">
-              <h4 style="margin-bottom:14px; color:#0f172a; display:flex; align-items:center; gap:8px; font-size:16px;">
-                🔍 البحث وااختيار حساب الفندق / الجهة
-              </h4>
-              <div class="form-row">
-                <div class="form-group" style="position:relative;">
-                  <label>الخانة الأولى: الاسم (ابحث عن اسم الفندق أو الجهة)</label>
-                  <input type="text" id="stEntityName" placeholder="اكتب اسم الفندق للتصفية والبحث..." autocomplete="off" oninput="searchStatementEntities()" onfocus="searchStatementEntities()">
-                  <div id="stEntitySuggestions" class="suggestions-dropdown" style="display:none;"></div>
-                </div>
-                <div class="form-group">
-                  <label>الخانة الثانية: العملة</label>
-                  <select id="stCurrency" onchange="searchStatementEntities()">
-                    <option value="EGP">EGP</option>
-                    <option value="USD">USD</option>
-                    <option value="EUR">EUR</option>
-                  </select>
-                </div>
-                <div class="form-group" style="display:flex; align-items:flex-end; gap:8px;">
-                  <button class="search-btn" style="width:100%; height:42px;" onclick="renderRunningStatement()">🔍 بحث</button>
-                  <button class="print-btn" style="height:42px;" onclick="resetStatementFilters()">🔄 إعادة ضبط</button>
-                </div>
-              </div>
-              <div class="form-row" style="margin-bottom:0; padding-top:10px; border-top:1px dashed #cbd5e1;">
-                <div class="form-group" style="margin-bottom:0;">
-                  <label>رقم الملف (اختياري)</label>
-                  <input type="text" id="stFileCode" placeholder="تصفية برقم الملف...">
-                </div>
-                <div class="form-group" style="margin-bottom:0;">
-                  <label>من تاريخ</label>
-                  <input type="date" id="stFromDate">
-                </div>
-                <div class="form-group" style="margin-bottom:0;">
-                  <label>إلى تاريخ</label>
-                  <input type="date" id="stToDate">
-                </div>
-              </div>
-            </div>
-
             <div id="printableStatementArea">
               <div class="pdf-report-header">
-                <h2>كشف حساب تفصيلي مستقل</h2>
+                <h2>كشف حساب</h2>
                 <p id="pdfStatementSub">اسم الجهة: -</p>
               </div>
 
@@ -371,7 +450,7 @@
                 <table class="running-table" id="statementRunningTable">
                   <thead>
                     <tr>
-                      <th style="width:130px;">📅 التاريخ</th>
+                      <th style="width:200px;">📅 تاريخ التسجيل</th>
                       <th>📝 البيان</th>
                       <th style="color:#4ade80; width:140px;">↑ مدين</th>
                       <th style="color:#f87171; width:140px;">↓ دائن</th>
@@ -393,6 +472,8 @@
               </div>
               <div style="font-size:13px; color:#64748b; font-weight:600;">عدد الحركات: <span id="stTotalCount">0</span></div>
             </div>
+            </div>
+            <!-- /#statementResultsWrap -->
 
           </div>
         </div>
@@ -404,8 +485,22 @@
         <div id="addSettlementSubTab" class="sub-tab-content active">
           <h3 data-i18n="h_add_settlement">إضافة تصفية ملف جديد</h3>
           <div class="form-row">
-            <div class="form-group"><label>كود الملف (File Code)</label><input type="text" id="fileCode" placeholder="EG-2026-99"></div>
+            <div class="form-group"><label>كود الملف (File Code)</label><input type="text" id="fileCode" placeholder="202603/145" oninput="App.previewSettlementMonth('fileCode','fileCodeMonthHint')"><small id="fileCodeMonthHint" style="display:block; margin-top:4px; color:#64748b;"></small></div>
             <div class="form-group"><label>اسم الأوبريتور</label><input type="text" id="guideName" placeholder="اسم الأوبريتور"></div>
+          </div>
+          <div class="form-row">
+            <div class="form-group"><label>اسم الملف</label><input type="text" id="settlementFileName" placeholder="اسم الملف..."></div>
+          </div>
+          <div class="form-row">
+            <div class="form-group"><label>عدد الأفراد</label><input type="number" id="settlementPaxCount" placeholder="عدد الأفراد..." min="0" step="1"></div>
+            <div class="form-group">
+              <label>نوع الملف</label>
+              <select id="settlementFileType" onchange="App.updateSettlementRateHint('settlementFileType','settlementRateHint')">
+                <option value="normal">عادي</option>
+                <option value="opt">OPT</option>
+              </select>
+              <small id="settlementRateHint" style="display:block; margin-top:4px; color:#64748b;">نسبة العمولة: 10%</small>
+            </div>
           </div>
           <div class="form-row">
             <div class="form-group"><label>إجمالي الإيرادات</label><input type="number" id="settlementRevenue" placeholder="الإيراد..." step="any"></div>
@@ -431,30 +526,21 @@
         <!-- 2. سجل تصفيات الملفات الجارية -->
         <div id="settlementListSubTab" class="sub-tab-content">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px; flex-wrap:wrap; gap:10px;">
-            <h3 data-i18n="h_settlement_list">سجل تصفيات الملفات (الجارية)</h3>
+            <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;"><h3 data-i18n="h_settlement_list">سجل تصفيات الملفات (الجارية)</h3>
+            <span id="settlementActiveFilter" class="active-filter-chip no-print" style="display:none;"></span>
+              <button type="button" class="btn-search" onclick="openSettlementSearchModal('list')">بحث <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="7"/><line x1="21" y1="21" x2="15.5" y2="15.5"/></svg></button></div>
             <div class="btn-group no-print" style="margin:0;">
               <button class="print-btn" onclick="printSettlementsList()">🖨️ طباعة</button>
               <button class="pdf-btn" onclick="downloadSettlementsPDF()">📄 PDF</button>
               <button class="excel-btn" onclick="App.exportSettlementsList()">📊 Excel</button>
-              <input type="text" id="searchSettlements" placeholder="🔍 بحث..." onkeyup="filterSettlementsTable()" style="max-width:200px;">
-            </div>
-          </div>
-
-          <div class="filter-panel no-print" style="margin-bottom:15px;">
-            <div class="form-row" style="margin-bottom:0; align-items:center;">
-              <div class="form-group" style="margin-bottom:0;">
-                <label>👤 اختر الأوبريتور</label>
-                <select id="operatorFilterSelect" onchange="filterSettlementsTable()">
-                  <option value="">-- جميع الأوبريتورز / المرشدين --</option>
-                </select>
-              </div>
+              
             </div>
           </div>
 
           <div id="printableSettlementArea">
             <div class="pdf-report-header">
               <h2>تقرير تصفيات الأوبريتور والملفات</h2>
-              <p>منظومة الحسابات السياحية</p>
+              <p>LOOK ATEGYPT TOURS — The Luxury DMC of Egypt</p>
               <p id="settlementPrintFilter" style="font-weight:700; color:#ffffff; margin-top:6px;">جميع الأوبريتورز</p>
             </div>
 
@@ -474,7 +560,11 @@
                   <tr>
                     <th>#</th>
                     <th>كود الملف</th>
+                    <th>الشهر</th>
                     <th>اسم الأوبريتور</th>
+                    <th>اسم الملف</th>
+                    <th>عدد الأفراد</th>
+                    <th>نوع الملف</th>
                     <th>الإيرادات</th>
                     <th>المصروفات</th>
                     <th>الربح</th>
@@ -487,7 +577,7 @@
                   </tr>
                 </thead>
                 <tbody id="settlementsTableBody">
-                  <tr><td colspan="12" style="text-align:center;">جاري التحميل...</td></tr>
+                  <tr><td colspan="16" style="text-align:center;">جاري التحميل...</td></tr>
                 </tbody>
               </table>
             </div>
@@ -497,30 +587,21 @@
         <!-- 3. الأرشيف (التصفيات المعتمدة) -->
         <div id="settlementArchiveSubTab" class="sub-tab-content">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px; flex-wrap:wrap; gap:10px;">
-            <h3 data-i18n="h_settlement_archive">📁 أرشيف التصفيات المعتمدة</h3>
+            <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;"><h3 data-i18n="h_settlement_archive">📁 أرشيف التصفيات المعتمدة</h3>
+            <span id="archiveActiveFilter" class="active-filter-chip no-print" style="display:none;"></span>
+              <button type="button" class="btn-search" onclick="openSettlementSearchModal('archive')">بحث <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="7"/><line x1="21" y1="21" x2="15.5" y2="15.5"/></svg></button></div>
             <div class="btn-group no-print" style="margin:0;">
               <button class="print-btn" onclick="printArchiveSettlementsList()">🖨️ طباعة الأرشيف</button>
               <button class="pdf-btn" onclick="downloadArchiveSettlementsPDF()">📄 PDF للأرشيف</button>
               <button class="excel-btn" onclick="App.exportArchiveSettlementsList()">📊 تصدير Excel</button>
-              <input type="text" id="searchArchiveSettlements" placeholder="🔍 بحث بالأرشيف..." onkeyup="filterArchiveSettlementsTable()" style="max-width:200px;">
-            </div>
-          </div>
-
-          <div class="filter-panel no-print" style="margin-bottom:15px;">
-            <div class="form-row" style="margin-bottom:0; align-items:center;">
-              <div class="form-group" style="margin-bottom:0;">
-                <label>👤 اختر الأوبريتور</label>
-                <select id="archiveOperatorFilterSelect" onchange="filterArchiveSettlementsTable()">
-                  <option value="">-- جميع الأوبريتورز / المرشدين --</option>
-                </select>
-              </div>
+              
             </div>
           </div>
 
           <div id="printableSettlementArchiveArea">
             <div class="pdf-report-header">
               <h2>تقرير أرشيف التصفيات المعتمدة</h2>
-              <p>منظومة الحسابات السياحية</p>
+              <p>LOOK ATEGYPT TOURS — The Luxury DMC of Egypt</p>
               <p id="archiveSettlementPrintFilter" style="font-weight:700; color:#ffffff; margin-top:6px;">جميع الأوبريتورز</p>
             </div>
 
@@ -540,7 +621,11 @@
                   <tr>
                     <th>#</th>
                     <th>كود الملف</th>
+                    <th>الشهر</th>
                     <th>اسم الأوبريتور</th>
+                    <th>اسم الملف</th>
+                    <th>عدد الأفراد</th>
+                    <th>نوع الملف</th>
                     <th>الإيرادات</th>
                     <th>المصروفات</th>
                     <th>الربح</th>
@@ -554,7 +639,132 @@
                   </tr>
                 </thead>
                 <tbody id="settlementsArchiveTableBody">
-                  <tr><td colspan="13" style="text-align:center;">لا توجد تصفيات معتمدة في الأرشيف</td></tr>
+                  <tr><td colspan="17" style="text-align:center;">لا توجد تصفيات معتمدة في الأرشيف</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4. تحليل البيانات -->
+        <div id="settlementAnalysisSubTab" class="sub-tab-content">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px; flex-wrap:wrap; gap:10px;">
+            <h3>تحليل البيانات لكل أوبريتور</h3>
+            <div class="btn-group no-print" style="margin:0;">
+              <div class="form-group" style="margin:0; min-width:220px;">
+                <label style="display:block; margin-bottom:4px;">تصفية حسب الأوبريتور</label>
+                <select id="analysisOperatorFilter" onchange="App.renderSettlementAnalysis()">
+                  <option value="">كل الأوبريتورز</option>
+                </select>
+              </div>
+              <button class="print-btn" onclick="printSettlementAnalysis()">🖨️ طباعة</button>
+              <button class="excel-btn" onclick="App.exportSettlementAnalysis()">📊 Excel</button>
+              <button class="pdf-btn" onclick="downloadSettlementAnalysisPDF()">📄 PDF</button>
+            </div>
+          </div>
+
+          <div id="printableSettlementAnalysis">
+            <div class="print-header" style="display:none;">
+              <h2>تحليل بيانات تصفية الأوبريتور</h2>
+              <p>LOOK ATEGYPT TOURS — The Luxury DMC of Egypt</p>
+            </div>
+
+            <!-- بطاقات إحصائية سريعة -->
+            <div class="dashboard-grid" id="analysisStatCards">
+              <div class="st-card balance">
+                <div class="st-card-info">
+                  <span class="st-card-title">إجمالي عدد الملفات</span>
+                  <span class="st-card-val" id="anStatFiles" style="color:#2563eb;">0</span>
+                </div>
+                <div class="st-card-icon">📁</div>
+              </div>
+              <div class="st-card debit">
+                <div class="st-card-info">
+                  <span class="st-card-title">إجمالي الربح</span>
+                  <span class="st-card-val" id="anStatProfit" style="color:#16a34a;">0</span>
+                </div>
+                <div class="st-card-icon">📈</div>
+              </div>
+              <div class="st-card avg">
+                <div class="st-card-info">
+                  <span class="st-card-title">متوسط الربح لكل ملف</span>
+                  <span class="st-card-val" id="anStatAvgProfit" style="color:#7c3aed;">0</span>
+                </div>
+                <div class="st-card-icon">Ø</div>
+              </div>
+              <div class="st-card commission">
+                <div class="st-card-info">
+                  <span class="st-card-title">إجمالي مبلغ العمولة</span>
+                  <span class="st-card-val" id="anStatCommission" style="color:#16a34a;">0</span>
+                </div>
+                <div class="st-card-icon">💵</div>
+              </div>
+              <div class="st-card pax">
+                <div class="st-card-info">
+                  <span class="st-card-title">إجمالي عدد الأفراد</span>
+                  <span class="st-card-val" id="anStatPax" style="color:#0891b2;">0</span>
+                </div>
+                <div class="st-card-icon">👥</div>
+              </div>
+              <div class="st-card avg">
+                <div class="st-card-info">
+                  <span class="st-card-title">متوسط العمولة لكل فرد</span>
+                  <span class="st-card-val" id="anStatAvgCommission" style="color:#7c3aed;">0</span>
+                </div>
+                <div class="st-card-icon">Ø</div>
+              </div>
+            </div>
+
+            <!-- رسوم بيانية -->
+            <div id="analysisChartsGrid" style="display:grid; grid-template-columns:1fr 1fr; gap:18px; margin-bottom:25px;">
+              <div class="table-wrapper" style="padding:14px;">
+                <strong style="display:block; margin-bottom:8px;">الربح حسب الشهر</strong>
+                <div style="position:relative; height:260px;"><canvas id="analysisProfitChart"></canvas></div>
+              </div>
+              <div class="table-wrapper" style="padding:14px;">
+                <strong style="display:block; margin-bottom:8px;">عدد الملفات حسب الشهر</strong>
+                <div style="position:relative; height:260px;"><canvas id="analysisFilesChart"></canvas></div>
+              </div>
+              <div class="table-wrapper" style="padding:14px;">
+                <strong style="display:block; margin-bottom:8px;">مبلغ العمولة حسب الشهر</strong>
+                <div style="position:relative; height:260px;"><canvas id="analysisCommissionChart"></canvas></div>
+              </div>
+              <div class="table-wrapper" style="padding:14px;" id="analysisShareChartWrap">
+                <strong style="display:block; margin-bottom:8px;">توزيع الربح حسب الأوبريتور</strong>
+                <div style="position:relative; height:260px;"><canvas id="analysisShareChart"></canvas></div>
+              </div>
+            </div>
+
+            <h4 style="margin:18px 0 8px;">1) تحليل الربح حسب الشهر</h4>
+            <div class="table-wrapper">
+              <table id="analysisProfitTable">
+                <thead>
+                  <tr>
+                    <th>الأوبريتور</th>
+                    <th>الشهر</th>
+                    <th>إجمالي الربح</th>
+                    <th>متوسط الربح للملف</th>
+                  </tr>
+                </thead>
+                <tbody id="analysisProfitTableBody">
+                  <tr><td colspan="4" style="text-align:center;">لا توجد بيانات</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <h4 style="margin:24px 0 8px;">2) تحليل مبلغ العمولة حسب الشهر</h4>
+            <div class="table-wrapper">
+              <table id="analysisCommissionTable">
+                <thead>
+                  <tr>
+                    <th>الأوبريتور</th>
+                    <th>الشهر</th>
+                    <th>مبلغ العمولة</th>
+                    <th>متوسط العمولة للفرد</th>
+                  </tr>
+                </thead>
+                <tbody id="analysisCommissionTableBody">
+                  <tr><td colspan="4" style="text-align:center;">لا توجد بيانات</td></tr>
                 </tbody>
               </table>
             </div>
@@ -614,7 +824,7 @@
           <div id="printableAviationArea">
             <div class="pdf-report-header">
               <h2>تقرير حجوزات ومصروفات الطيران</h2>
-              <p>منظومة الحسابات السياحية</p>
+              <p>LOOK ATEGYPT TOURS — The Luxury DMC of Egypt</p>
             </div>
             <div class="table-wrapper">
               <table id="aviationTable">
@@ -664,15 +874,20 @@
                   <th>نوع العملية</th>
                   <th>شركة الطيران</th>
                   <th>رقم الملف</th>
+                  <th>PNR</th>
+                  <th>رقم التذكرة</th>
+                  <th>تاريخ الإصدار</th>
                   <th>إجمالي سعر البيع</th>
                   <th>إجمالي القيمة الفعلية</th>
                   <th>صافي الربح</th>
                   <th>نسبة العمولة</th>
                   <th>قيمة العمولة</th>
+                  <th>الحالة</th>
+                  <th class="no-print">اعتماد</th>
                 </tr>
               </thead>
               <tbody id="aviationCommissionTableBody">
-                <tr><td colspan="9" style="text-align:center;">لا توجد بيانات</td></tr>
+                <tr><td colspan="14" style="text-align:center;">لا توجد بيانات</td></tr>
               </tbody>
             </table>
           </div>
@@ -706,6 +921,7 @@
 
           <div class="btn-group">
             <button class="submit-btn" id="btnSaveTicket" onclick="App.saveTicket()">حفظ التذاكر</button>
+            <button class="print-btn" id="btnReprintReceipt" style="display:none;" onclick="App.reprintLastTicketReceipt()">🖨️ إعادة طباعة آخر إيصال</button>
           </div>
 
           <div style="margin-top:25px; padding-top:20px; border-top:2px dashed #cbd5e1;">
@@ -725,14 +941,14 @@
               <button class="excel-btn" onclick="App.exportTicketsList()">📊 Excel</button>
             </div>
           </div>
-          <div class="btn-group no-print" style="margin:0 0 15px; flex-wrap:wrap;">
-            <input type="text" id="searchTicketsGuide" placeholder="🔍 بحث باسم المندوب/المرشد..." onkeyup="filterTicketsTable()" style="max-width:200px;">
-            <input type="text" id="searchTicketsFileCode" placeholder="🔍 بحث برقم الملف..." onkeyup="filterTicketsTable()" style="max-width:160px;">
+          <div class="statement-search-bar no-print" style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:15px;">
+            <button type="button" class="btn-search" id="ticketsSearchToggleBtn" onclick="openTicketsSearchModal()">بحث <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="7"/><line x1="21" y1="21" x2="15.5" y2="15.5"/></svg></button>
+            <span id="ticketsActiveFilter" class="active-filter-chip no-print" style="display:none;"></span>
           </div>
           <div id="printableTicketsArea">
             <div class="pdf-report-header">
               <h2>تقرير جرد ومخزون تذاكر المزارات</h2>
-              <p>منظومة الحسابات السياحية</p>
+              <p>LOOK ATEGYPT TOURS — The Luxury DMC of Egypt</p>
             </div>
             <div class="table-wrapper">
               <table id="ticketsTable">
@@ -771,7 +987,7 @@
           <div id="printableTicketsBalanceArea">
             <div class="pdf-report-header">
               <h2>تقرير أرصدة مخزون التذاكر</h2>
-              <p>منظومة الحسابات السياحية</p>
+              <p>LOOK ATEGYPT TOURS — The Luxury DMC of Egypt</p>
             </div>
             <div class="table-wrapper">
               <table id="ticketsBalanceTable">
@@ -792,9 +1008,38 @@
             </div>
           </div>
         </div>
+
+        <!-- 1. المزارات -->
+        <div id="ticketAttractionsSubTab" class="sub-tab-content">
+          <h3>إضافة مزار جديد</h3>
+          <div class="form-row">
+            <div class="form-group">
+              <label>اسم المزار</label>
+              <input type="text" id="newAttractionName" placeholder="اكتب اسم المزار..." autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();App.saveTicketAttraction();}">
+            </div>
+          </div>
+          <div class="btn-group">
+            <button class="submit-btn" id="btnSaveAttraction" onclick="App.saveTicketAttraction()">➕ إضافة المزار</button>
+          </div>
+
+          <h3 style="margin-top:28px;">قائمة المزارات</h3>
+          <p style="color:#64748b; font-size:13px; margin:0 0 10px;">المزارات الأساسية ثابتة، والمزارات اللي بتضيفها بتظهر تلقائيًا في صفحة إضافة التذاكر وتعديل التذكرة واستيراد Excel.</p>
+          <div class="table-wrapper">
+            <table id="ticketAttractionsTable">
+              <thead>
+                <tr><th>#</th><th>اسم المزار</th><th>النوع</th><th class="no-print">إجراءات</th></tr>
+              </thead>
+              <tbody id="ticketAttractionsTableBody">
+                <tr><td colspan="4" style="text-align:center;">جاري التحميل...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
       </div>
 
       <div id="shopsTab" class="tab-content">
+        <datalist id="shopTypesList"></datalist>
         <div id="addShopDirectorySubTab" class="sub-tab-content active">
           <h3 data-i18n="h_add_shop_directory">تسجيل محل جديد</h3>
           <div class="form-row">
@@ -811,17 +1056,11 @@
           </div>
           <div class="form-row">
             <div class="form-group"><label data-i18n="lbl_shop_type">نوع المحل</label>
-              <select id="shopDirType">
-                <option value="بردي" data-i18n="opt_shop_papyrus">بردي</option>
-                <option value="بازار" data-i18n="opt_shop_bazaar">بازار</option>
-                <option value="قطن" data-i18n="opt_shop_cotton">قطن</option>
-                <option value="ريحه" data-i18n="opt_shop_perfume">ريحة</option>
-                <option value="حجر" data-i18n="opt_shop_stone">حجر</option>
-                <option value="سجاد" data-i18n="opt_shop_carpet">سجاد</option>
-                <option value="أخرى" data-i18n="opt_region_other">أخرى</option>
-              </select>
+              <input type="text" id="shopDirType" list="shopTypesList" autocomplete="off" placeholder="اختر نوع أو اكتب نوع جديد..." data-i18n-placeholder="ph_shop_type_open">
             </div>
-            <div class="form-group"><label data-i18n="lbl_commission">العمولة</label><input type="number" id="shopDirCommission" placeholder="النسبة %" data-i18n-placeholder="ph_commission" step="any" min="0" max="100"></div>
+            <div class="form-group"><label>طريقة العمولة</label><select id="shopDirFeeMode" onchange="toggleShopDirFeeMode('shopDir')"><option value="percent">نسبة %</option><option value="fixed">مبلغ ثابت للوحدة</option></select></div>
+            <div id="shopDirCommissionWrap" data-show="contents" style="display:contents;"><div class="form-group"><label data-i18n="lbl_commission">العمولة</label><input type="number" id="shopDirCommission" placeholder="النسبة %" data-i18n-placeholder="ph_commission" step="any" min="0" max="100"></div></div>
+            <div class="form-group" id="shopDirFixedWrap" style="display:none;"><label>المبلغ الثابت للوحدة</label><div class="amount-input-group"><input type="number" id="shopDirFixedAmount" step="any" min="0" placeholder="مثلاً 2"><select id="shopDirFixedCurrency"><option value="USD">USD</option><option value="EGP">EGP</option><option value="EUR">EUR</option><option value="JPY">JPY</option></select></div></div>
           </div>
           <div class="btn-group">
             <button class="submit-btn" id="btnSaveShopDirectory" onclick="App.saveShopDirectory()" data-i18n="btn_save_shop">حفظ المحل</button>
@@ -853,7 +1092,7 @@
               <div id="shopEntitySuggestions" class="suggestions-dropdown" style="display:none;"></div>
             </div>
             <div class="form-group"><label data-i18n="lbl_guide_name">اسم المرشد</label><input type="text" id="shopGuideName" placeholder="أدخل اسم المرشد..." data-i18n-placeholder="ph_guide_name"></div>
-            <div class="form-group"><label data-i18n="lbl_shop_type">نوع المحل</label><select id="shopShopType"><option value="" data-i18n="opt_select_type">-- اختر النوع --</option><option value="بردي" data-i18n="opt_shop_papyrus">بردي</option><option value="بازار" data-i18n="opt_shop_bazaar">بازار</option><option value="قطن" data-i18n="opt_shop_cotton">قطن</option><option value="ريحه" data-i18n="opt_shop_perfume">ريحه</option><option value="حجر" data-i18n="opt_shop_stone">حجر</option><option value="سجاد" data-i18n="opt_shop_carpet">سجاد</option><option value="أخرى" data-i18n="opt_region_other">أخرى</option></select></div>
+            <div class="form-group"><label data-i18n="lbl_shop_type">نوع المحل</label><select id="shopShopType"><option value="" data-i18n="opt_select_type">-- اختر النوع --</option><option value="بردي" data-i18n="opt_shop_papyrus">بردي</option><option value="بازار" data-i18n="opt_shop_bazaar">بازار</option><option value="قطن" data-i18n="opt_shop_cotton">قطن</option><option value="ريحه" data-i18n="opt_shop_perfume">ريحه</option><option value="حجر" data-i18n="opt_shop_stone">حجر</option><option value="سجاد" data-i18n="opt_shop_carpet">سجاد</option><option value="توابل" data-i18n="opt_shop_spice">توابل</option><option value="أخرى" data-i18n="opt_region_other">أخرى</option></select></div>
           </div>
           <div class="form-row">
             <div class="form-group"><label data-i18n="lbl_file_code">رقم الملف</label><input type="text" id="shopFileCode" placeholder="أدخل رقم الملف..." data-i18n-placeholder="ph_file_code"></div>
@@ -876,10 +1115,12 @@
                   <option value="EGP">EGP</option>
                   <option value="USD">USD</option>
                   <option value="EUR">EUR</option>
+                  <option value="JPY">JPY</option>
                 </select>
               </div>
             </div>
             <div class="form-group"><label data-i18n="lbl_commission">العمولة</label><input type="number" id="shopCommission" placeholder="النسبة %" data-i18n-placeholder="ph_commission" step="any" min="0" max="100"></div>
+            <div class="form-group" id="shopQuantityWrap" style="display:none;"><label>العدد</label><input type="number" id="shopQuantity" min="1" step="1" inputmode="numeric" placeholder="عدد القطع..." oninput="updateShopFixedHint(false)"><small id="shopFixedHint" style="display:block; margin-top:4px; color:#16a34a; font-weight:700;"></small></div>
           </div>
           <div class="form-group"><label data-i18n="lbl_description">البيان</label><textarea id="shopDescription" placeholder="تفاصيل الحركة..." data-i18n-placeholder="ph_transaction_details"></textarea></div>
           <div class="btn-group">
@@ -908,15 +1149,17 @@
               <h2 data-i18n="report_shops_h2">تقرير ملخص أرصدة المحلات</h2>
               <p data-i18n="dash_report_p">منظومة الحسابات السياحية الشاملة</p>
             </div>
+            <div id="shopDashWarning" class="no-print" style="display:none; background:#fffbeb; border:1px solid #fde68a; color:#92400e; padding:12px 16px; border-radius:10px; margin-bottom:15px; font-size:14px; line-height:1.8;"></div>
             <div class="dashboard-grid">
               <div class="dash-card" style="border-right:4px solid #16a34a;background:#f0fdf4;"><span class="dash-card-title" style="color:#166534;" data-i18n="lbl_total_debit">إجمالي المدين</span><div class="dash-card-value currency-breakdown" id="shopDashTotalDeposits" style="color:#15803d;">0</div></div>
               <div class="dash-card" style="border-right:4px solid #dc2626;background:#fef2f2;"><span class="dash-card-title" style="color:#991b1b;" data-i18n="lbl_total_credit">إجمالي الدائن</span><div class="dash-card-value currency-breakdown" id="shopDashTotalDeductions" style="color:#b91c1c;">0</div></div>
               <div class="dash-card" style="border-right:4px solid #0284c7;background:#f0f9ff;"><span class="dash-card-title" style="color:#075985;" data-i18n="lbl_net_balance">صافي الرصيد</span><div class="dash-card-value currency-breakdown" id="shopDashNetBalance" style="color:#0369a1;">0</div></div>
             </div>
             <div style="display:flex; justify-content:space-between; align-items:center; margin-top:25px; margin-bottom:10px;"><h4 data-i18n="h_cumulative_summary">ملخص الأرصدة التجميعي</h4><input type="text" id="searchShopSummary" class="no-print" placeholder="🔍 بحث..." data-i18n-placeholder="ph_search" onkeyup="filterShopSummaryTable()" style="max-width:200px;"></div>
-            <div class="table-wrapper"><table id="shopSummaryTable"><thead><tr><th>#</th><th data-i18n="lbl_shop">المحل</th><th data-i18n="lbl_currency">العملة</th><th data-i18n="lbl_total_debit">إجمالي المدين</th><th data-i18n="lbl_total_credit">إجمالي الدائن</th><th data-i18n="lbl_net_balance">صافي الرصيد</th><th data-i18n="lbl_status">الحالة</th></tr></thead><tbody id="shopSummaryTableBody"><tr><td colspan="7" style="text-align:center;" data-i18n="msg_calculating">جاري الحساب...</td></tr></tbody></table></div>
+            <div class="table-wrapper"><table id="shopSummaryTable"><thead><tr><th>#</th><th data-i18n="lbl_shop">المحل</th><th data-i18n="lbl_currency">العملة</th><th data-i18n="lbl_total_debit">إجمالي المدين</th><th data-i18n="lbl_total_credit">إجمالي الدائن</th><th data-i18n="lbl_net_balance">صافي الرصيد</th><th data-i18n="lbl_status">الحالة</th><th>⚠️ مبالغ بدون عمولة</th></tr></thead><tbody id="shopSummaryTableBody"><tr><td colspan="8" style="text-align:center;" data-i18n="msg_calculating">جاري الحساب...</td></tr></tbody></table></div>
           </div>
         </div>
+
       </div>
 
     </div>
@@ -1001,8 +1244,18 @@
   <div class="modal-content">
     <h3 data-i18n="h_edit_settlement">تعديل تصفية الملف</h3>
     <input type="hidden" id="editSettlementId">
-    <div class="form-group"><label>كود الملف</label><input type="text" id="editFileCode"></div>
+    <div class="form-group"><label>كود الملف</label><input type="text" id="editFileCode" placeholder="202603/145" oninput="App.previewSettlementMonth('editFileCode','editFileCodeMonthHint')"><small id="editFileCodeMonthHint" style="display:block; margin-top:4px; color:#64748b;"></small></div>
     <div class="form-group"><label>اسم الأوبريتور</label><input type="text" id="editGuideName"></div>
+    <div class="form-group"><label>اسم الملف</label><input type="text" id="editSettlementFileName"></div>
+    <div class="form-group"><label>عدد الأفراد</label><input type="number" id="editSettlementPaxCount" min="0" step="1"></div>
+    <div class="form-group">
+      <label>نوع الملف</label>
+      <select id="editSettlementFileType" onchange="App.updateSettlementRateHint('editSettlementFileType','editSettlementRateHint')">
+        <option value="normal">عادي</option>
+        <option value="opt">OPT</option>
+      </select>
+      <small id="editSettlementRateHint" style="display:block; margin-top:4px; color:#64748b;">نسبة العمولة: 10%</small>
+    </div>
     <div class="form-group"><label>الإيرادات</label><input type="number" id="editSettlementRevenue" step="any"></div>
     <div class="form-group"><label>المصروفات</label><input type="number" id="editSettlementExpenses" step="any"></div>
     <div class="form-group"><label>العملة</label><select id="editSettlementCurrency"><option value="USD">USD</option><option value="EGP">EGP</option></select></div>
@@ -1031,17 +1284,11 @@
       </select>
     </div>
     <div class="form-group"><label data-i18n="lbl_shop_type">نوع المحل</label>
-      <select id="editShopDirType">
-        <option value="بردي">بردي</option>
-        <option value="بازار">بازار</option>
-        <option value="قطن">قطن</option>
-        <option value="ريحة">ريحة</option>
-        <option value="حجر">حجر</option>
-        <option value="سجاد">سجاد</option>
-        <option value="أخرى">أخرى</option>
-      </select>
+      <input type="text" id="editShopDirType" list="shopTypesList" autocomplete="off" placeholder="اختر نوع أو اكتب نوع جديد..." data-i18n-placeholder="ph_shop_type_open">
     </div>
-    <div class="form-group"><label data-i18n="lbl_commission">العمولة</label><input type="number" id="editShopDirCommission" step="any" min="0" max="100"></div>
+    <div class="form-group"><label>طريقة العمولة</label><select id="editShopDirFeeMode" onchange="toggleShopDirFeeMode('editShopDir')"><option value="percent">نسبة %</option><option value="fixed">مبلغ ثابت للوحدة</option></select></div>
+    <div id="editShopDirCommissionWrap"><div class="form-group"><label data-i18n="lbl_commission">العمولة</label><input type="number" id="editShopDirCommission" step="any" min="0" max="100"></div></div>
+    <div class="form-group" id="editShopDirFixedWrap" style="display:none;"><label>المبلغ الثابت للوحدة</label><div class="amount-input-group"><input type="number" id="editShopDirFixedAmount" step="any" min="0" placeholder="مثلاً 2"><select id="editShopDirFixedCurrency"><option value="USD">USD</option><option value="EGP">EGP</option><option value="EUR">EUR</option><option value="JPY">JPY</option></select></div></div>
     <div class="btn-group" style="justify-content:flex-end;">
       <button class="submit-btn" onclick="App.saveEditedShopDirectory()" data-i18n="btn_save_edits">حفظ التعديلات</button>
       <button class="print-btn" onclick="App.closeShopDirectoryEditModal()" data-i18n="btn_cancel">إلغاء</button>
@@ -1049,13 +1296,291 @@
   </div>
 </div>
 
+<!-- Modal تعديل حركة كريديت -->
+<div id="editCreditModal" class="modal-overlay">
+  <div class="modal-content">
+    <h3>تعديل حركة الكريديت</h3>
+    <input type="hidden" id="editCreditId">
+    <div class="form-row">
+      <div class="form-group" style="position:relative;">
+        <label>الفندق / الجهة</label>
+        <input type="text" id="editCreditEntity" autocomplete="off" oninput="searchEditCreditEntitySuggestions()" onfocus="searchEditCreditEntitySuggestions()">
+        <div id="editCreditEntitySuggestions" class="suggestions-dropdown" style="display:none;"></div>
+      </div>
+      <div class="form-group"><label>رقم الملف</label><input type="text" id="editCreditFileCode"></div>
+    </div>
+    <div class="form-row">
+      <div class="form-group"><label>تاريخ الوصول</label><input type="date" id="editCreditArrivalDate"></div>
+      <div class="form-group"><label>تاريخ المغادرة</label><input type="date" id="editCreditDepartureDate"></div>
+    </div>
+    <div class="form-row">
+      <div class="form-group"><label>نوع الحركة</label><select id="editCreditType"><option value="deposit">مدين (لنا)</option><option value="deduction">دائن (المحصّل)</option></select></div>
+      <div class="form-group">
+        <label>المبلغ والعملة</label>
+        <div class="amount-input-group">
+          <input type="number" id="editCreditAmount" step="any" inputmode="decimal">
+          <select id="editCreditCurrency"><option value="EGP">EGP</option><option value="USD">USD</option><option value="EUR">EUR</option></select>
+        </div>
+      </div>
+    </div>
+    <div class="form-group"><label>البيان</label><textarea id="editCreditDescription"></textarea></div>
+    <div class="btn-group" style="justify-content:flex-end;">
+      <button class="submit-btn" onclick="App.saveEditedCredit()">حفظ التعديلات</button>
+      <button class="print-btn" onclick="App.closeCreditEditModal()">إلغاء</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal تعديل حركة محل -->
+<div id="editShopModal" class="modal-overlay">
+  <div class="modal-content">
+    <h3 data-i18n="h_edit_shop">تعديل حركة المحل</h3>
+    <input type="hidden" id="editShopId">
+    <div class="form-row">
+      <div class="form-group" style="position:relative;"><label data-i18n="lbl_shop_name">اسم المحل</label><input type="text" id="editShopEntity" autocomplete="off" oninput="searchEditShopEntitySuggestions()" onfocus="searchEditShopEntitySuggestions()"><div id="editShopEntitySuggestions" class="suggestions-dropdown" style="display:none;"></div></div>
+      <div class="form-group"><label data-i18n="lbl_guide_name">اسم المرشد</label><input type="text" id="editShopGuideName"></div>
+    </div>
+    <div class="form-row">
+      <div class="form-group"><label data-i18n="lbl_shop_type">نوع المحل</label>
+        <select id="editShopShopType">
+          <option value="" data-i18n="opt_select_type">-- اختر النوع --</option>
+          <option value="بردي" data-i18n="opt_shop_papyrus">بردي</option>
+          <option value="بازار" data-i18n="opt_shop_bazaar">بازار</option>
+          <option value="قطن" data-i18n="opt_shop_cotton">قطن</option>
+          <option value="ريحه" data-i18n="opt_shop_perfume">ريحه</option>
+          <option value="حجر" data-i18n="opt_shop_stone">حجر</option>
+          <option value="سجاد" data-i18n="opt_shop_carpet">سجاد</option>
+          <option value="توابل" data-i18n="opt_shop_spice">توابل</option>
+          <option value="أخرى" data-i18n="opt_region_other">أخرى</option>
+        </select>
+      </div>
+      <div class="form-group"><label data-i18n="lbl_file_code">رقم الملف</label><input type="text" id="editShopFileCode"></div>
+    </div>
+    <div class="form-row">
+      <div class="form-group"><label data-i18n="lbl_period">الفترة</label>
+        <select id="editShopPeriod">
+          <option value="الفترة الأولى" data-i18n="period_1">الفترة الأولى</option>
+          <option value="الفترة الثانية" data-i18n="period_2">الفترة الثانية</option>
+          <option value="الفترة الثالثة" data-i18n="period_3">الفترة الثالثة</option>
+          <option value="الفترة الرابعة" data-i18n="period_4">الفترة الرابعة</option>
+        </select>
+      </div>
+      <div class="form-group"><label data-i18n="lbl_transaction_type">نوع الحركة</label>
+        <select id="editShopType" onchange="onEditShopTypeChange()">
+          <option value="deposit" data-i18n="opt_debit">مدين (لنا)</option>
+          <option value="deduction" data-i18n="opt_credit">دائن (المحصل)</option>
+        </select>
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="form-group">
+        <label data-i18n="lbl_amount_currency">المبلغ والعملة</label>
+        <div class="amount-input-group">
+          <input type="number" id="editShopAmount" step="any" inputmode="decimal">
+          <select id="editShopCurrency">
+            <option value="EGP">EGP</option>
+            <option value="USD">USD</option>
+            <option value="EUR">EUR</option>
+            <option value="JPY">JPY</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-group"><label data-i18n="lbl_commission">العمولة</label><input type="number" id="editShopCommission" step="any" min="0" max="100"></div>
+      <div class="form-group" id="editShopQuantityWrap" style="display:none;"><label>العدد</label><input type="number" id="editShopQuantity" min="1" step="1" inputmode="numeric" placeholder="عدد القطع..." oninput="updateShopFixedHint(true)"><small id="editShopFixedHint" style="display:block; margin-top:4px; color:#16a34a; font-weight:700;"></small></div>
+    </div>
+    <div class="form-group"><label data-i18n="lbl_description">البيان</label><textarea id="editShopDescription"></textarea></div>
+    <div class="btn-group" style="justify-content:flex-end;">
+      <button class="submit-btn" onclick="App.saveEditedShop()" data-i18n="btn_save_edits">حفظ التعديلات</button>
+      <button class="print-btn" onclick="App.closeShopEditModal()" data-i18n="btn_cancel">إلغاء</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal بحث كشف الحساب (أرصدة الكريديت) -->
+<div id="statementSearchModal" class="modal-overlay search-modal search-modal-wide" onclick="if(event.target===this)closeStatementSearchModal()" onkeydown="if(event.key==='Enter'){event.preventDefault();applyStatementSearch();}">
+  <div class="modal-content">
+    <div class="search-modal-header">
+      <h3>بحث</h3>
+      <button type="button" class="search-modal-x" onclick="closeStatementSearchModal()" aria-label="إغلاق">✕</button>
+    </div>
+    <div class="search-modal-body">
+      <div class="form-row" style="margin-bottom:0;">
+        <div class="form-group">
+          <label>اسم الحساب</label>
+          <input type="text" id="stEntityName" list="stEntityList" placeholder="اختر أو اكتب اسم الفندق / الجهة..." autocomplete="off">
+          <datalist id="stEntityList"></datalist>
+        </div>
+        <div class="form-group">
+          <label>رقم الملف</label>
+          <input type="text" id="stFileCode" placeholder="رقم الملف..." autocomplete="off">
+        </div>
+        <div class="form-group">
+          <label>العملة</label>
+          <select id="stCurrency">
+            <option value="EGP">EGP</option>
+            <option value="USD">USD</option>
+            <option value="EUR">EUR</option>
+          </select>
+        </div>
+      </div>
+    </div>
+    <div class="search-modal-footer">
+      <button type="button" class="btn-close-outline" onclick="closeStatementSearchModal()">اغلق</button>
+      <button type="button" class="btn-search" onclick="applyStatementSearch()">بحث <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="7"/><line x1="21" y1="21" x2="15.5" y2="15.5"/></svg></button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal بحث تصفيات الأوبريتور (سجل التصفيات / الأرشيف) -->
+<div id="settlementSearchModal" class="modal-overlay search-modal search-modal-wide" onclick="if(event.target===this)closeSettlementSearchModal()" onkeydown="if(event.key==='Enter'){event.preventDefault();applySettlementSearch();}">
+  <div class="modal-content">
+    <div class="search-modal-header">
+      <h3>بحث</h3>
+      <button type="button" class="search-modal-x" onclick="closeSettlementSearchModal()" aria-label="إغلاق">✕</button>
+    </div>
+    <div class="search-modal-body">
+      <div class="form-row" style="margin-bottom:0;">
+        <div class="form-group">
+          <label>اسم الأوبريتور</label>
+          <select id="settlementSearchOperator"><option value="">الكل</option></select>
+        </div>
+        <div class="form-group">
+          <label>الشهر</label>
+          <select id="settlementSearchMonth"><option value="">الكل</option></select>
+        </div>
+        <div class="form-group">
+          <label>رقم الملف</label>
+          <input type="text" id="settlementSearchFileCode" placeholder="مثال: 202609/1" autocomplete="off"><small style="display:block; margin-top:4px; color:#64748b;">رقم كامل (مثل 202611/2) = الملف ده بس • جزء منه (مثل 202611) = كل ملفات الشهر</small>
+        </div>
+      </div>
+    </div>
+    <div class="search-modal-footer">
+      <button type="button" class="btn-close-outline" onclick="closeSettlementSearchModal()">اغلق</button>
+      <button type="button" class="btn-search" onclick="applySettlementSearch()">بحث <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="7"/><line x1="21" y1="21" x2="15.5" y2="15.5"/></svg></button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal بحث سجل مخزون التذاكر والمزارات -->
+<div id="ticketsSearchModal" class="modal-overlay search-modal" onclick="if(event.target===this)closeTicketsSearchModal()" onkeydown="if(event.key==='Enter'){event.preventDefault();applyTicketsSearch();}">
+  <div class="modal-content">
+    <div class="search-modal-header">
+      <h3>بحث</h3>
+      <button type="button" class="search-modal-x" onclick="closeTicketsSearchModal()" aria-label="إغلاق">✕</button>
+    </div>
+    <div class="search-modal-body">
+      <div class="form-row" style="margin-bottom:0;">
+        <div class="form-group">
+          <label>اسم المرشد/المندوب</label>
+          <input type="text" id="ticketSearchGuide" placeholder="اسم المرشد أو المندوب..." autocomplete="off">
+        </div>
+        <div class="form-group">
+          <label>رقم الملف</label>
+          <input type="text" id="ticketSearchFileCode" placeholder="رقم الملف..." autocomplete="off"><small style="display:block; margin-top:4px; color:#64748b;">رقم كامل (مثل 202611/2) = الملف ده بس • جزء منه (مثل 202611) = كل ملفات الشهر</small>
+        </div>
+        <div class="form-group">
+          <label>اسم المزار</label>
+          <input type="text" id="ticketSearchLandmark" list="ticketSearchLandmarkList" placeholder="اسم المزار..." autocomplete="off">
+          <datalist id="ticketSearchLandmarkList"></datalist>
+        </div>
+      </div>
+    </div>
+    <div class="search-modal-footer">
+      <button type="button" class="btn-close-outline" onclick="closeTicketsSearchModal()">اغلق</button>
+      <button type="button" class="btn-search" onclick="applyTicketsSearch()">بحث <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="7"/><line x1="21" y1="21" x2="15.5" y2="15.5"/></svg></button>
+    </div>
+  </div>
+</div>
+
+<!-- ================= TOURISM SCREEN (EMPLOYEE VIEW) ================= -->
+<div id="tourismScreen" style="display:none;">
+  <div class="header">
+    <div class="header-brand-wrap">
+      <div class="company-brand">
+        <img src="logo.jpg" alt="LOOK ATEGYPT TOURS" class="header-logo">
+        <span class="company-tagline">The Luxury DMC of Egypt</span>
+      </div>
+      <div class="company-divider"></div>
+      <h2 data-i18n="tourism_header_title">🌍 منظومة السياحة</h2>
+    </div>
+    <div style="display:flex; align-items:center; gap:12px;">
+      <div class="user-email" data-i18n="tourism_header_subtitle">واجهة الموظفين — عرض فقط</div>
+      <button id="tourismLangToggleBtn" onclick="toggleLanguage()" style="background:#ffffff22; color:#fff; border:1px solid #ffffff55; border-radius:8px; padding:6px 14px; font-size:13px; font-weight:700; cursor:pointer;">EN</button>
+      <button onclick="exitTourism()" data-i18n="tourism_exit" style="background:#dc2626; color:#fff; border:none; border-radius:8px; padding:8px 16px; font-size:13px; font-weight:700; cursor:pointer;">🚪 خروج</button>
+    </div>
+  </div>
+
+  <div class="tourism-layout">
+    <div class="tourism-subtabs">
+      <button class="sub-tab-btn active" onclick="openTourismSubTab(event, 'tourismCreditSummarySubTab')" data-i18n="tourism_sub_credit_summary">💳 أرصدة الكريديت</button>
+    </div>
+
+    <div class="tourism-content-area">
+      <!-- الملخص والداش بورد (الكريديت) -->
+      <div id="tourismCreditSummarySubTab" class="tourism-subtab-content active">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px;">
+          <h3 data-i18n="h_credit_summary">ملخص Dashboard الكريديت</h3>
+          <div class="btn-group no-print" style="margin:0;">
+            <button class="print-btn" onclick="printTourismDashboard()">🖨️ طباعة</button>
+            <button class="pdf-btn" onclick="downloadTourismDashboardPDF()">📄 PDF</button>
+          </div>
+        </div>
+        <div id="printableTourismArea">
+          <div class="pdf-report-header">
+            <h2>تقرير ملخص أرصدة الكريديت</h2>
+            <p>LOOK ATEGYPT TOURS — The Luxury DMC of Egypt</p>
+          </div>
+          <div class="dashboard-grid">
+            <div class="dash-card" style="border-right:4px solid #16a34a;background:#f0fdf4;"><span class="dash-card-title" style="color:#166534;">إجمالي المدين</span><div class="dash-card-value currency-breakdown" id="tourismDashTotalDeposits" style="color:#15803d;">0</div></div>
+            <div class="dash-card" style="border-right:4px solid #dc2626;background:#fef2f2;"><span class="dash-card-title" style="color:#991b1b;">إجمالي الدائن</span><div class="dash-card-value currency-breakdown" id="tourismDashTotalDeductions" style="color:#b91c1c;">0</div></div>
+            <div class="dash-card" style="border-right:4px solid #0284c7;background:#f0f9ff;"><span class="dash-card-title" style="color:#075985;">صافي الرصيد</span><div class="dash-card-value currency-breakdown" id="tourismDashNetBalance" style="color:#0369a1;">0</div></div>
+          </div>
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:25px; margin-bottom:10px;"><h4>ملخص الأرصدة التجميعي</h4><input type="text" id="searchTourismEntitySummary" class="no-print" placeholder="🔍 بحث..." onkeyup="filterTourismEntitySummaryTable()" style="max-width:200px;"></div>
+          <div class="table-wrapper"><table id="tourismEntitySummaryTable"><thead><tr><th>#</th><th>الجهة</th><th>العملة</th><th>إجمالي المدين</th><th>إجمالي الدائن</th><th>صافي الرصيد</th><th>الحالة</th></tr></thead><tbody id="tourismEntitySummaryTableBody"><tr><td colspan="7" style="text-align:center;">جاري الحساب...</td></tr></tbody></table></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ================= Modal تفاصيل حركة الحساب (قسم السياحة) ================= -->
+<div id="tourismEntityDetailsModal" class="modal-overlay">
+  <div class="modal-content" style="max-width:920px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; gap:12px; flex-wrap:wrap;">
+      <h3 id="tourismEntityDetailsTitle" style="margin:0; color:#0f172a;">تفاصيل حركة الحساب</h3>
+      <button class="print-btn" onclick="App.closeTourismEntityDetails()" style="margin:0;">✖ إغلاق</button>
+    </div>
+    <div id="tourismEntityDetailsSummary" style="display:flex; gap:12px; flex-wrap:wrap; margin-bottom:16px;"></div>
+    <div class="table-wrapper">
+      <table id="tourismEntityDetailsTable">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>رقم الملف</th>
+            <th>الوصول</th>
+            <th>المغادرة</th>
+            <th>النوع</th>
+            <th>المبلغ</th>
+            <th>العملة</th>
+            <th>البيان</th>
+            <th>التاريخ</th>
+          </tr>
+        </thead>
+        <tbody id="tourismEntityDetailsTableBody">
+          <tr><td colspan="9" style="text-align:center;">لا توجد بيانات</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
 <!-- ================= LANGUAGE / TRANSLATION SYSTEM ================= -->
-<script src="i18n.js"></script>
+<script src="i18n.js?v=20261026h"></script>
 
 <!-- ================= NAVIGATION & GLOBAL JS ================= -->
-<script src="helpers.js"></script>
+<script src="helpers.js?v=20261026h"></script>
 
 <!-- ================= JAVASCRIPT LOGIC ================= -->
-<script type="module" src="app.js"></script>
+<script type="module" src="app.js?v=20261026h"></script>
 </body>
 </html>

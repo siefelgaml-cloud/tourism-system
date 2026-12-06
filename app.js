@@ -1,7 +1,7 @@
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
   import { 
-    getFirestore, collection, addDoc, updateDoc, doc, 
-    onSnapshot, query, orderBy 
+    getFirestore, collection, addDoc as fsAddDoc, updateDoc as fsUpdateDoc, doc, 
+    onSnapshot, query, orderBy, getDocs, where, limit 
   } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
   import {
     getAuth, signInAnonymously, onAuthStateChanged
@@ -20,9 +20,87 @@
   const db = getFirestore(app);
   const auth = getAuth(app);
 
+  // ===== هوية المستخدم + سجل التغييرات (Audit Log) =====
+  // الحذف دايمًا "ناعم" (isDeleted) عشان نقدر نسترجع من سلة المحذوفات، وكل تعديل/حذف/استرجاع بيتسجل في audit_log
+  const AUDIT_SECTIONS = {
+    settlement_records: { label: 'تصفية الأوبريتور', list: 'currentSettlements', describe: r => [r.fileCode, r.guideName].filter(Boolean).join(' — ') },
+    shop_balances: { label: 'حركات المحلات', list: 'currentShops', describe: r => [r.entity, r.amount != null ? r.amount + ' ' + (r.currency || '') : ''].filter(Boolean).join(' — ') },
+    shop_directory: { label: 'دليل المحلات', list: 'currentShopDirectory', describe: r => r.name || '' },
+    credit_balances: { label: 'أرصدة الكريديت', list: 'currentCredit', describe: r => [r.entity, r.fileCode, r.amount != null ? r.amount + ' ' + (r.currency || '') : ''].filter(Boolean).join(' — ') },
+    aviation_records: { label: 'حجوزات الطيران', list: 'currentAviation', describe: r => [r.airlineName, r.pnrNumber, r.passengerName].filter(Boolean).join(' — ') },
+    ticket_records: { label: 'مخزون التذاكر', list: 'currentTickets', describe: r => [r.ticketName, r.fileCode, r.qty != null ? 'كمية ' + r.qty : ''].filter(Boolean).join(' — ') },
+    ticket_attractions: { label: 'المزارات', list: 'customAttractions', describe: r => r.name || '' },
+    tax_discount_records: { label: 'الخصم والإضافة', list: 'currentSuppliers', describe: r => [r.propertyName, r.supplierName].filter(Boolean).join(' — ') }
+  };
+  const AUDIT_FIELD_LABELS = {
+    fileCode: 'كود الملف', guideName: 'اسم الأوبريتور', fileName: 'اسم الملف', revenue: 'الإيرادات', expenses: 'المصروفات', currency: 'العملة',
+    exchangeRate: 'سعر الصرف', paxCount: 'عدد الأفراد', fileType: 'نوع الملف', notes: 'ملاحظات', isApproved: 'الاعتماد', entity: 'الجهة/المحل',
+    amount: 'المبلغ', type: 'النوع', commission: 'العمولة', commissionRate: 'نسبة العمولة', description: 'البيان', period: 'الفترة', shopType: 'نوع المحل',
+    name: 'الاسم', region: 'المنطقة', ticketName: 'المزار', qty: 'الكمية', expiryDate: 'تاريخ الصلاحية', action: 'الحركة', airlineName: 'شركة الطيران',
+    pnrNumber: 'PNR', ticketNumber: 'رقم التذكرة', passengerName: 'اسم المسافر', operatorName: 'الأوبريتور', passengersCount: 'عدد المسافرين',
+    sellingPrice: 'سعر البيع', ticketCost: 'تكلفة التذكرة', transactionType: 'نوع العملية', arrivalDate: 'تاريخ الوصول', departureDate: 'تاريخ المغادرة',
+    propertyName: 'اسم المنشأة', supplierName: 'اسم المورد', taxCardNumber: 'رقم البطاقة الضريبية', taxRate: 'نسبة الضريبة', supplierType: 'نوع المورد',
+    quantity: 'العدد', unitAmount: 'سعر الوحدة', feeMode: 'طريقة العمولة', fixedUnitAmount: 'المبلغ الثابت للوحدة', fixedCurrency: 'عملة المبلغ الثابت',
+    isDeleted: 'محذوف', issueDate: 'تاريخ الإصدار', sellingCurrency: 'عملة البيع'
+  };
+  const AUDIT_IGNORED_FIELDS = new Set(['updatedAt', 'updatedBy', 'deletedAt', 'deletedBy', 'restoredAt', 'createdAt', 'createdBy']);
+
+  const getActor = () => {
+    let name = '';
+    try { name = (localStorage.getItem('actorName') || '').trim(); } catch (e) { /* ignore */ }
+    const role = sessionStorage.getItem('authRole') || 'unknown';
+    const device = auth.currentUser && auth.currentUser.uid ? auth.currentUser.uid.slice(0, 6) : '-';
+    return { name, role, device, label: (name ? name + ' · ' : '') + role + '#' + device };
+  };
+
+  const auditValue = (v) => {
+    if (v == null) return '';
+    if (v && typeof v.toDate === 'function') v = v.toDate();
+    if (v instanceof Date) return v.toISOString().slice(0, 10);
+    const s = typeof v === 'object' ? JSON.stringify(v) : String(v);
+    return s.length > 80 ? s.slice(0, 77) + '…' : s;
+  };
+
+  const writeAudit = (entry) => {
+    // مش بنستنى النتيجة ومش بنوقف العملية الأساسية لو التسجيل فشل
+    fsAddDoc(collection(db, 'audit_log'), { ...entry, at: new Date() }).catch(e => console.warn('audit log failed', e));
+  };
+
+  // كل الإضافات بتتسجّل بمين عملها، وكل التعديلات بتتسجّل بمين ومتى (updatedAt/updatedBy) + سطر في سجل التغييرات
+  const addDoc = (colRef, data) => fsAddDoc(colRef, { ...data, createdBy: getActor().label });
+
+  const updateDoc = async (ref, data, meta = {}) => {
+    const col = String(ref.path || '').split('/')[0];
+    const section = AUDIT_SECTIONS[col];
+    const actor = getActor();
+    await fsUpdateDoc(ref, { ...data, updatedAt: new Date(), updatedBy: actor.label });
+    if (!section) return;
+
+    const old = (App[section.list] || []).find(r => r.id === ref.id) || null;
+    let action = 'update';
+    if (data.isDeleted === true) action = 'delete';
+    else if (data.isDeleted === false && data.restoredAt) action = 'restore';
+
+    const changes = {};
+    if (action === 'update') {
+      Object.keys(data).forEach(k => {
+        if (AUDIT_IGNORED_FIELDS.has(k)) return;
+        const from = old ? auditValue(old[k]) : '', to = auditValue(data[k]);
+        if (from !== to) changes[k] = { from, to };
+      });
+      if (old && Object.keys(changes).length === 0) return; // مفيش تغيير فعلي
+    }
+    writeAudit({
+      action, collection: col, collectionLabel: section.label, docId: ref.id,
+      label: meta.label || (old ? section.describe(old) : ''), changes,
+      by: actor.label, byName: actor.name, role: actor.role
+    });
+  };
+
   const deleteDocAsync = async (documentReference) => updateDoc(documentReference, {
     isDeleted: true,
-    deletedAt: new Date()
+    deletedAt: new Date(),
+    deletedBy: getActor().label
   });
 
   const $ = (id) => document.getElementById(id);
@@ -143,12 +221,14 @@
     currentSettlements: [],
     currentShops: [],
     currentShopDirectory: [],
+    customAttractions: [],
 
     init() {
       this.listenToSuppliers();
       this.listenToCredit();
       this.listenToAviation();
       this.listenToTickets();
+      this.listenToTicketAttractions();
       this.listenToSettlements();
       this.listenToShops();
       this.listenToShopDirectory();
@@ -164,7 +244,51 @@
       return Boolean(key) && records.some(record => !record.isDeleted && record.id !== excludeId && this.normalizeKey(record[field]) === key);
     },
 
-    calculateSettlementValues(revenueInput, expensesInput, exchangeRateInput) {
+    // تحقق من صيغة رقم الملف المطلوبة لتصفية الأوبريتور: سنة+شهر (yyyymm) ثم / أو - أو . ثم رقم الملف
+    // مطلوبة عشان الشهر بيتقرأ من رقم الملف تلقائيًا في سجل التصفيات والأرشيف
+    isValidSettlementFileCode(fileCode) {
+      const s = String(fileCode || '').trim().replace(/[\u0660-\u0669]/g, d => String(d.charCodeAt(0) - 0x0660));
+      const m = s.match(/^(\d{4})(\d{2})[\/\\\-.]\S+$/);
+      if (!m) return false;
+      const month = parseInt(m[2], 10);
+      return month >= 1 && month <= 12;
+    },
+
+    // معاينة فورية للشهر المُستخرج من رقم الملف أثناء الكتابة، مع تنبيه لو الصيغة غلط
+    previewSettlementMonth(inputId, hintId) {
+      const hint = $(hintId);
+      if (!hint) return;
+      const raw = $(inputId).value.trim();
+      if (!raw) { hint.textContent = ''; return; }
+      const month = getMonthNameFromFileCode(raw);
+      if (month) {
+        hint.style.color = '#16a34a';
+        hint.textContent = '✓ الشهر: ' + month;
+      } else {
+        hint.style.color = '#dc2626';
+        hint.textContent = '✗ صيغة غير صحيحة، المطلوب مثال: 202603/145';
+      }
+    },
+
+    // هل رقم الملف ده مسجل من قبل لنفس الأوبريتور (بين التصفيات الجارية والأرشيف)؟
+    isDuplicateSettlement(fileCode, guideName, excludeId = '') {
+      const fileKey = this.normalizeKey(fileCode);
+      const guideKey = this.normalizeKey(guideName);
+      if (!fileKey || !guideKey) return false;
+      return (this.currentSettlements || []).some(s =>
+        !s.isDeleted && s.id !== excludeId &&
+        this.normalizeKey(s.fileCode) === fileKey && this.normalizeKey(s.guideName) === guideKey
+      );
+    },
+
+    // نسبة عمولة تصفية الأوبريتور حسب نوع الملف: عادي = 10%، OPT = 25%
+    SETTLEMENT_COMMISSION_RATES: { normal: 10, opt: 25 },
+
+    getSettlementCommissionRatePercent(fileType) {
+      return this.SETTLEMENT_COMMISSION_RATES[fileType] ?? this.SETTLEMENT_COMMISSION_RATES.normal;
+    },
+
+    calculateSettlementValues(revenueInput, expensesInput, exchangeRateInput, fileType) {
       const rawRevenue = parseFloat(revenueInput) || 0;
       const rawExpenses = parseFloat(expensesInput) || 0;
       const exchangeRate = parseFloat(exchangeRateInput) || 0;
@@ -175,7 +299,8 @@
       const expenses = rawExpenses * rate;
       const profit = revenue - expenses;
       const netAfterTax = profit / 1.14;
-      const commissionRate = 0.10;
+      const commissionRatePercent = this.getSettlementCommissionRatePercent(fileType);
+      const commissionRate = commissionRatePercent / 100;
       const commissionAmount = netAfterTax * commissionRate;
 
       return {
@@ -186,9 +311,17 @@
         expenses,
         profit,
         netAfterTax,
+        commissionRatePercent,
         commissionRate,
         commissionAmount
       };
+    },
+
+    // نص توضيحي بجانب اختيار "نوع الملف" يوضح نسبة العمولة المطبّقة فورًا
+    updateSettlementRateHint(selectId, hintId) {
+      const sel = $(selectId), hint = $(hintId);
+      if (!sel || !hint) return;
+      hint.textContent = 'نسبة العمولة: ' + this.getSettlementCommissionRatePercent(sel.value) + '%';
     },
 
     // 1. SUPPLIERS
@@ -370,6 +503,7 @@
               <td>${escapeHTML(data.description || '-')}</td>
               <td>${dateStr}</td>
               <td class="no-print">
+                <button class="edit-btn" onclick="App.openCreditEditModal('${docSnap.id}')">${t('btn_edit')}</button>
                 <button class="delete-btn" onclick="App.deleteCredit('${docSnap.id}')">حذف</button>
               </td>
             </tr>
@@ -402,6 +536,45 @@
         $('creditEntity').value = ''; $('creditFileCode').value = ''; $('creditAmount').value = ''; $('creditDescription').value = '';
       } catch (e) { showToast(e.message, 'error'); } 
       finally { btn.disabled = false; }
+    },
+
+    openCreditEditModal(id) {
+      const item = this.currentCredit.find(c => c.id === id);
+      if (!item) return;
+      $('editCreditId').value = id;
+      $('editCreditEntity').value = item.entity || '';
+      $('editCreditFileCode').value = item.fileCode || '';
+      $('editCreditArrivalDate').value = item.arrivalDate || '';
+      $('editCreditDepartureDate').value = item.departureDate || '';
+      $('editCreditType').value = item.type === 'deduction' ? 'deduction' : 'deposit';
+      $('editCreditAmount').value = (item.amount != null) ? item.amount : '';
+      const cur = item.currency || 'EGP', curSel = $('editCreditCurrency');
+      if (!Array.from(curSel.options).some(o => o.value === cur)) { const o = document.createElement('option'); o.value = cur; o.textContent = cur; curSel.appendChild(o); }
+      curSel.value = cur;
+      $('editCreditDescription').value = item.description || '';
+      $('editCreditEntitySuggestions').style.display = 'none';
+      $('editCreditModal').style.display = 'flex';
+    },
+
+    closeCreditEditModal() { $('editCreditModal').style.display = 'none'; },
+
+    async saveEditedCredit() {
+      const id = $('editCreditId').value;
+      const entity = $('editCreditEntity').value.trim();
+      const fileCode = $('editCreditFileCode').value.trim();
+      const arrivalDate = $('editCreditArrivalDate').value;
+      const departureDate = $('editCreditDepartureDate').value;
+      const type = $('editCreditType').value;
+      const amount = parseFloat($('editCreditAmount').value);
+      const currency = $('editCreditCurrency').value;
+      const description = $('editCreditDescription').value.trim();
+
+      if (!entity || isNaN(amount) || amount <= 0) return showToast('يرجى كتابة الجهة والمبلغ بشكل صحيح', 'error');
+      try {
+        await updateDoc(doc(db, "credit_balances", id), { entity, fileCode, arrivalDate, departureDate, type, amount, currency, description });
+        showToast('تم حفظ التعديلات بنجاح', 'success');
+        this.closeCreditEditModal();
+      } catch (e) { showToast(e.message, 'error'); }
     },
 
     async deleteCredit(id) {
@@ -506,6 +679,145 @@
         `;
       });
       tbody.innerHTML = html || '<tr><td colspan="7" style="text-align:center;">لا توجد بيانات</td></tr>';
+
+      // تحديث نسخة قسم السياحة (إن وُجدت)
+      this.updateTourismCreditDashboard();
+    },
+
+    // ===== قسم السياحة: الملخص والداش بورد (الكريديت) =====
+    updateTourismCreditDashboard() {
+      const byCurrencyDebit = {}, byCurrencyCredit = {};
+      const grouped = {};
+
+      this.currentCredit.forEach(c => {
+        const amt = parseFloat(c.amount) || 0;
+        const cur = (c.currency || 'EGP').toUpperCase();
+
+        if (c.type === 'deposit') byCurrencyDebit[cur] = (byCurrencyDebit[cur] || 0) + amt;
+        else byCurrencyCredit[cur] = (byCurrencyCredit[cur] || 0) + amt;
+
+        const key = `${c.entity}_${cur}`;
+        if (!grouped[key]) grouped[key] = { entity: c.entity, currency: cur, debit: 0, credit: 0 };
+        if (c.type === 'deposit') grouped[key].debit += amt;
+        else grouped[key].credit += amt;
+      });
+
+      const allCurrencies = Array.from(new Set([...Object.keys(byCurrencyDebit), ...Object.keys(byCurrencyCredit)]));
+
+      const renderBreakdown = (elId, valuesMap) => {
+        const el = $(elId);
+        if (!el) return;
+        if (allCurrencies.length === 0) { el.innerHTML = '0'; return; }
+        el.innerHTML = allCurrencies.map(cur => {
+          const val = valuesMap[cur] || 0;
+          return `<div class="cur-row"><span class="cur-code">${cur}</span><span>${val.toLocaleString(undefined, {maximumFractionDigits: 2})}</span></div>`;
+        }).join('');
+      };
+
+      const netByCurrency = {};
+      allCurrencies.forEach(cur => { netByCurrency[cur] = (byCurrencyDebit[cur] || 0) - (byCurrencyCredit[cur] || 0); });
+
+      renderBreakdown('tourismDashTotalDeposits', byCurrencyDebit);
+      renderBreakdown('tourismDashTotalDeductions', byCurrencyCredit);
+      renderBreakdown('tourismDashNetBalance', netByCurrency);
+
+      const tbody = $('tourismEntitySummaryTableBody');
+      if (!tbody) return;
+      let html = '', idx = 1;
+      Object.values(grouped).forEach(g => {
+        const net = g.debit - g.credit;
+        const statusBadge = net >= 0 ? '<span class="badge badge-deposit">له (مدين)</span>' : '<span class="badge badge-deduction">عليه (دائن)</span>';
+        html += `
+          <tr>
+            <td>${idx++}</td>
+            <td><strong class="entity-link" data-entity="${escapeHTML(g.entity)}" data-currency="${g.currency}" onclick="App.openTourismEntityDetails(this)" title="اضغط لعرض تفاصيل الحركة">${escapeHTML(g.entity)}</strong></td>
+            <td>${g.currency}</td>
+            <td style="color:#16a34a; font-weight:700;">${g.debit.toLocaleString()}</td>
+            <td style="color:#dc2626; font-weight:700;">${g.credit.toLocaleString()}</td>
+            <td style="font-weight:800;">${net.toLocaleString()}</td>
+            <td>${statusBadge}</td>
+          </tr>
+        `;
+      });
+      tbody.innerHTML = html || '<tr><td colspan="7" style="text-align:center;">لا توجد بيانات</td></tr>';
+    },
+
+    // ===== قسم السياحة: عرض تفاصيل حركة حساب جهة معينة (فندق / كروز) =====
+    openTourismEntityDetails(el) {
+      if (!el) return;
+      const entity = el.getAttribute('data-entity') || '';
+      const currency = el.getAttribute('data-currency') || '';
+      const modal = $('tourismEntityDetailsModal');
+      const title = $('tourismEntityDetailsTitle');
+      const summary = $('tourismEntityDetailsSummary');
+      const tbody = $('tourismEntityDetailsTableBody');
+      if (!modal || !tbody) return;
+
+      // فلترة الحركات الخاصة بالجهة والعملة المحددتين
+      const rows = this.currentCredit.filter(c =>
+        (c.entity || '') === entity &&
+        ((c.currency || 'EGP').toUpperCase()) === currency
+      );
+
+      let debit = 0, credit = 0;
+      rows.forEach(c => {
+        const amt = parseFloat(c.amount) || 0;
+        if (c.type === 'deposit') debit += amt; else credit += amt;
+      });
+      const net = debit - credit;
+
+      if (title) title.textContent = `تفاصيل حركة الحساب — ${entity} (${currency})`;
+
+      if (summary) {
+        summary.innerHTML = `
+          <div class="dash-card" style="border-right:4px solid #16a34a;background:#f0fdf4;flex:1;min-width:150px;">
+            <span class="dash-card-title" style="color:#166534;">إجمالي المدين</span>
+            <div class="dash-card-value" style="color:#15803d;font-size:20px;">${debit.toLocaleString()}</div>
+          </div>
+          <div class="dash-card" style="border-right:4px solid #dc2626;background:#fef2f2;flex:1;min-width:150px;">
+            <span class="dash-card-title" style="color:#991b1b;">إجمالي الدائن</span>
+            <div class="dash-card-value" style="color:#b91c1c;font-size:20px;">${credit.toLocaleString()}</div>
+          </div>
+          <div class="dash-card" style="border-right:4px solid #0284c7;background:#f0f9ff;flex:1;min-width:150px;">
+            <span class="dash-card-title" style="color:#075985;">صافي الرصيد</span>
+            <div class="dash-card-value" style="color:#0369a1;font-size:20px;">${net.toLocaleString()}</div>
+          </div>
+        `;
+      }
+
+      let html = '', i = 1;
+      rows.forEach(c => {
+        const badge = c.type === 'deposit'
+          ? '<span class="badge badge-deposit">مدين</span>'
+          : '<span class="badge badge-deduction">دائن</span>';
+        const dateStr = c.createdAt ? new Date(c.createdAt.seconds * 1000).toLocaleDateString('en-GB') : '-';
+        html += `
+          <tr>
+            <td>${i++}</td>
+            <td>${escapeHTML(c.fileCode || '-')}</td>
+            <td>${formatDateDMY(c.arrivalDate)}</td>
+            <td>${formatDateDMY(c.departureDate)}</td>
+            <td>${badge}</td>
+            <td style="font-weight:700;">${(parseFloat(c.amount) || 0).toLocaleString()}</td>
+            <td>${escapeHTML(c.currency || 'EGP')}</td>
+            <td>${escapeHTML(c.description || '-')}</td>
+            <td>${dateStr}</td>
+          </tr>
+        `;
+      });
+      tbody.innerHTML = html || '<tr><td colspan="9" style="text-align:center;">لا توجد حركات لهذه الجهة</td></tr>';
+
+      modal.style.display = 'flex';
+    },
+
+    closeTourismEntityDetails() {
+      const modal = $('tourismEntityDetailsModal');
+      if (modal) modal.style.display = 'none';
+    },
+
+    // تحديث كل شاشات قسم السياحة دفعة واحدة
+    refreshTourismView() {
+      this.updateTourismCreditDashboard();
     },
 
     // 2.5. SHOPS (المحلات)
@@ -532,8 +844,9 @@
           const dateStr = data.createdAt ? new Date(data.createdAt.seconds * 1000).toLocaleDateString('en-GB') : '-';
 
           const amountVal = parseFloat(data.amount) || 0;
-          const commissionPct = (data.commission != null && data.commission !== '') ? parseFloat(data.commission) : null;
-          const commissionAmount = commissionPct != null ? (amountVal * commissionPct / 100) : null;
+          const debitInfo = this.getShopDebitInfo(data);
+          const commissionPct = debitInfo.pct;
+          const commissionAmount = debitInfo.mode === 'credit' || debitInfo.mode === 'none' ? null : debitInfo.commissionAmount;
           const statusBadge = data.type === 'deposit'
             ? `<span class="badge badge-advance">${t('status_under_collection')}</span>`
             : `<span class="badge badge-deposit">${t('status_collected')}</span>`;
@@ -545,16 +858,17 @@
               <td>${escapeHTML(data.guideName || '-')}</td>
               <td>${escapeHTML(data.shopType || '-')}</td>
               <td>${escapeHTML(data.fileCode || '-')}</td>
-              <td>${escapeHTML(data.month || '-')}</td>
+              <td>${escapeHTML(data.period || data.month || '-')}</td>
               <td>${badge}</td>
               <td style="font-weight:700;">${amountVal.toLocaleString()}</td>
               <td>${escapeHTML(data.currency || 'EGP')}</td>
-              <td>${commissionPct != null ? commissionPct + '%' : '-'}</td>
+              <td>${debitInfo.mode === 'fixed' ? `<span class="badge badge-deposit" title="مبلغ ثابت للوحدة">${data.quantity != null && data.unitAmount != null ? data.quantity + ' × ' + data.unitAmount : 'مبلغ ثابت'}</span>` : commissionPct != null ? commissionPct + '%' : (data.type === 'deposit' ? '<span class="badge badge-advance" title="الحركة دي مدين من غير نسبة عمولة، فمبلغها مش داخل في حساب المدين (لنا)">⚠️ بدون عمولة</span>' : '-')}</td>
               <td style="font-weight:700; color:#7c3aed;">${commissionAmount != null ? commissionAmount.toLocaleString(undefined, {maximumFractionDigits: 2}) : '-'}</td>
               <td>${statusBadge}</td>
               <td>${escapeHTML(data.description || '-')}</td>
               <td>${dateStr}</td>
               <td class="no-print">
+                <button class="edit-btn" onclick="App.openShopEditModal('${docSnap.id}')">${t('btn_edit')}</button>
                 <button class="delete-btn" onclick="App.deleteShop('${docSnap.id}')">${t('btn_delete')}</button>
               </td>
             </tr>
@@ -566,6 +880,19 @@
       });
     },
 
+    // إيه اللي بتضيفه حركة المحل على "المدين (لنا)":
+    //  - مبلغ ثابت (العدد × سعر الوحدة): المبلغ كله | - نسبة عمولة: المبلغ × النسبة | - من غير عمولة: صفر
+    getShopDebitInfo(s) {
+      const amt = parseFloat(s.amount) || 0;
+      if (s.type !== 'deposit') return { mode: 'credit', pct: null, commissionAmount: 0 };
+      if (s.feeMode === 'fixed') return { mode: 'fixed', pct: null, commissionAmount: amt };
+      const pct = (s.commission != null && s.commission !== '') ? parseFloat(s.commission) : null;
+      if (pct != null) return { mode: 'percent', pct, commissionAmount: amt * pct / 100 };
+      // حركات قديمة اتسجلت قبل تحديد المبلغ الثابت: لو المحل حاليًا بمبلغ ثابت في الدليل، المبلغ كله هو المستحق
+      if (getFixedFeeShop(s.entity)) return { mode: 'fixed', pct: null, commissionAmount: amt, legacy: true };
+      return { mode: 'none', pct: null, commissionAmount: 0 };
+    },
+
     async saveShop() {
       const entity = $('shopEntity').value.trim();
       const guideName = $('shopGuideName').value.trim();
@@ -573,22 +900,37 @@
       const fileCode = $('shopFileCode').value.trim();
       const period = $('shopPeriod').value;
       const type = $('shopType').value;
-      const amount = parseFloat($('shopAmount').value);
-      const currency = $('shopCurrency').value;
+      let amount = parseFloat($('shopAmount').value);
+      let currency = $('shopCurrency').value;
       const commissionRaw = $('shopCommission').value;
       // في حالة "دائن (المحصل)" المبلغ محصل بالكامل من المحل فلا تُحتسب عمولة
       const commission = (type === 'deduction' || commissionRaw === '') ? null : parseFloat(commissionRaw);
       const description = $('shopDescription').value.trim();
 
+      // محل بمبلغ ثابت: الإجمالي = العدد × سعر الوحدة
+      const fixedShop = type === 'deposit' ? getFixedFeeShop(entity) : null;
+      let quantity = null, unitAmount = null;
+      if (fixedShop) {
+        quantity = parseInt($('shopQuantity').value);
+        if (!(quantity > 0)) return showToast('يرجى إدخال العدد', 'error');
+        unitAmount = parseFloat(fixedShop.fixedUnitAmount);
+        amount = quantity * unitAmount;
+        currency = fixedShop.fixedCurrency || currency;
+      }
+
       if (!entity || isNaN(amount) || amount <= 0) return showToast(t('msg_enter_shop_amount'), 'error');
+      if (commission != null && !isNaN(commission) && (commission < 0 || commission > 100)) return showToast('نسبة العمولة يجب أن تكون بين 0 و 100', 'error');
+      if (type === 'deposit' && commission == null && !fixedShop && !confirm('الحركة دي "مدين" ومفيهاش نسبة عمولة، فمبلغها مش هيدخل في حساب "المدين (لنا)" في الملخص والـ Dashboard (الحساب بيتحسب بنسبة العمولة). تكمل من غير عمولة؟')) return;
 
       const btn = $('btnSaveShop'); btn.disabled = true;
       try {
         await addDoc(collection(db, "shop_balances"), {
-          entity, guideName, shopType, fileCode, period, type, amount, currency, commission, description, isDeleted: false, createdAt: new Date()
+          entity, guideName, shopType, fileCode, period, type, amount, currency, commission, description,
+          feeMode: fixedShop ? 'fixed' : null, quantity, unitAmount, isDeleted: false, createdAt: new Date()
         });
         showToast(t('msg_transaction_saved'), 'success');
         $('shopEntity').value = ''; $('shopGuideName').value = ''; $('shopShopType').value = ''; $('shopFileCode').value = ''; $('shopPeriod').selectedIndex = 0; $('shopAmount').value = ''; $('shopCommission').value = ''; $('shopDescription').value = '';
+        $('shopQuantity').value = ''; syncShopFeeMode(false);
       } catch (e) { showToast(e.message, 'error'); }
       finally { btn.disabled = false; }
     },
@@ -598,12 +940,81 @@
       try { await deleteDocAsync(doc(db, "shop_balances", id)); showToast(t('msg_deleted'), 'success'); } catch(e) { showToast(e.message, 'error'); }
     },
 
+    openShopEditModal(id) {
+      const item = this.currentShops.find(s => s.id === id);
+      if (!item) return;
+      $('editShopId').value = id;
+      $('editShopEntity').value = item.entity || '';
+      $('editShopGuideName').value = item.guideName || '';
+      const stSel = $('editShopShopType');
+      if (item.shopType && !Array.from(stSel.options).some(o => o.value === item.shopType)) {
+        const opt = document.createElement('option'); opt.value = item.shopType; opt.textContent = item.shopType;
+        stSel.insertBefore(opt, Array.from(stSel.options).find(o => o.value === 'أخرى') || null);
+      }
+      stSel.value = item.shopType || '';
+      $('editShopFileCode').value = item.fileCode || '';
+      $('editShopPeriod').value = item.period || item.month || 'الفترة الأولى';
+      $('editShopType').value = item.type || 'deposit';
+      $('editShopAmount').value = (item.amount != null) ? item.amount : '';
+      $('editShopCurrency').value = item.currency || 'EGP';
+      $('editShopCommission').value = (item.commission != null) ? item.commission : '';
+      $('editShopDescription').value = item.description || '';
+      // العدد: من الحركة نفسها، أو (للحركات القديمة) المبلغ ÷ سعر الوحدة الحالي لو طلع عدد صحيح
+      const fx = getFixedFeeShop(item.entity);
+      let qty = item.quantity != null ? item.quantity : '';
+      if (qty === '' && fx && item.type === 'deposit') { const q = (parseFloat(item.amount) || 0) / parseFloat(fx.fixedUnitAmount); if (Number.isInteger(q) && q > 0) qty = q; }
+      $('editShopQuantity').value = qty;
+      onEditShopTypeChange();
+      $('editShopModal').style.display = 'flex';
+    },
+
+    closeShopEditModal() { $('editShopModal').style.display = 'none'; },
+
+    async saveEditedShop() {
+      const id = $('editShopId').value;
+      const entity = $('editShopEntity').value.trim();
+      const guideName = $('editShopGuideName').value.trim();
+      const shopType = $('editShopShopType').value;
+      const fileCode = $('editShopFileCode').value.trim();
+      const period = $('editShopPeriod').value;
+      const type = $('editShopType').value;
+      let amount = parseFloat($('editShopAmount').value);
+      let currency = $('editShopCurrency').value;
+      const commissionRaw = $('editShopCommission').value;
+      const commission = (type === 'deduction' || commissionRaw === '') ? null : parseFloat(commissionRaw);
+      const description = $('editShopDescription').value.trim();
+
+      const fixedShop = type === 'deposit' ? getFixedFeeShop(entity) : null;
+      let quantity = null, unitAmount = null;
+      if (fixedShop) {
+        quantity = parseInt($('editShopQuantity').value);
+        if (!(quantity > 0)) return showToast('يرجى إدخال العدد', 'error');
+        unitAmount = parseFloat(fixedShop.fixedUnitAmount);
+        amount = quantity * unitAmount;
+        currency = fixedShop.fixedCurrency || currency;
+      }
+
+      if (!entity || isNaN(amount) || amount <= 0) return showToast(t('msg_enter_shop_amount'), 'error');
+      if (commission != null && !isNaN(commission) && (commission < 0 || commission > 100)) return showToast('نسبة العمولة يجب أن تكون بين 0 و 100', 'error');
+      if (type === 'deposit' && commission == null && !fixedShop && !confirm('الحركة دي "مدين" ومفيهاش نسبة عمولة، فمبلغها مش هيدخل في حساب "المدين (لنا)" في الملخص والـ Dashboard (الحساب بيتحسب بنسبة العمولة). تكمل من غير عمولة؟')) return;
+
+      try {
+        await updateDoc(doc(db, "shop_balances", id), {
+          entity, guideName, shopType, fileCode, period, type, amount, currency, commission, description,
+          feeMode: fixedShop ? 'fixed' : null, quantity, unitAmount
+        });
+        showToast(t('msg_edit_saved'), 'success');
+        this.closeShopEditModal();
+      } catch (e) { showToast(e.message, 'error'); }
+    },
+
     exportShopsList() {
       if (this.currentShops.length === 0) return showToast(t('msg_no_data_export'), 'error');
       const data = this.currentShops.map((item, idx) => {
         const amountVal = parseFloat(item.amount) || 0;
-        const commissionPct = (item.commission != null && item.commission !== '') ? parseFloat(item.commission) : null;
-        const commissionAmount = commissionPct != null ? (amountVal * commissionPct / 100) : '';
+        const dInfo = this.getShopDebitInfo(item);
+        const commissionPct = dInfo.pct;
+        const commissionAmount = (dInfo.mode === 'credit' || dInfo.mode === 'none') ? '' : dInfo.commissionAmount;
         return {
           [t('col_idx')]: idx+1, [t('lbl_shop')]: item.entity, [t('lbl_guide_name')]: item.guideName || '',
           [t('lbl_shop_type')]: item.shopType || '',
@@ -611,7 +1022,7 @@
           [t('lbl_period')]: item.period || item.month || '',
           [t('lbl_type')]: item.type === 'deposit' ? t('opt_debit_short') : t('opt_credit_short'),
           [t('lbl_amount')]: item.amount, [t('lbl_currency')]: item.currency,
-          [t('lbl_commission')]: commissionPct != null ? commissionPct + '%' : '',
+          [t('lbl_commission')]: dInfo.mode === 'fixed' ? ('مبلغ ثابت' + (item.quantity != null && item.unitAmount != null ? ' (' + item.quantity + ' × ' + item.unitAmount + ')' : '')) : (commissionPct != null ? commissionPct + '%' : ''),
           [t('lbl_commission_amount')]: commissionAmount,
           [t('lbl_status')]: item.type === 'deposit' ? t('status_under_collection') : t('status_collected'),
           [t('lbl_description')]: item.description
@@ -623,23 +1034,37 @@
 
     updateShopsDashboard() {
       const byCurrencyDebit = {}, byCurrencyCredit = {};
+      const noCommissionByCurrency = {}; // مبالغ حركات "مدين" من غير نسبة عمولة (مش داخلة في المدين لنا)
       const grouped = {};
 
       this.currentShops.forEach(s => {
         const amt = parseFloat(s.amount) || 0;
         const cur = (s.currency || 'EGP').toUpperCase();
         // إجمالي المدين = مبلغ العمولة المستحقة (المبلغ × نسبة العمولة) للحركات المدينة فقط
-        const commissionPct = (s.commission != null && s.commission !== '') ? parseFloat(s.commission) : null;
-        const commissionAmount = (s.type === 'deposit' && commissionPct != null) ? (amt * commissionPct / 100) : 0;
+        const dInfo = this.getShopDebitInfo(s);
+        const commissionAmount = dInfo.commissionAmount;
 
         if (s.type === 'deposit') byCurrencyDebit[cur] = (byCurrencyDebit[cur] || 0) + commissionAmount;
         else byCurrencyCredit[cur] = (byCurrencyCredit[cur] || 0) + amt;
 
         const key = `${s.entity}_${cur}`;
-        if (!grouped[key]) grouped[key] = { entity: s.entity, currency: cur, debit: 0, credit: 0 };
+        if (!grouped[key]) grouped[key] = { entity: s.entity, currency: cur, debit: 0, credit: 0, noCommission: 0, noCommissionCount: 0 };
         if (s.type === 'deposit') grouped[key].debit += commissionAmount;
         else grouped[key].credit += amt;
+        if (dInfo.mode === 'none') {
+          grouped[key].noCommission += amt; grouped[key].noCommissionCount += 1;
+          const w = noCommissionByCurrency[cur] || (noCommissionByCurrency[cur] = { amount: 0, count: 0 });
+          w.amount += amt; w.count += 1;
+        }
       });
+
+      // تنبيه في الـ Dashboard لو فيه حركات مدين من غير عمولة
+      const warnEl = $('shopDashWarning');
+      if (warnEl) {
+        const parts = Object.entries(noCommissionByCurrency).map(([cur, w]) => `${w.count} حركة (${cur} ${w.amount.toLocaleString(undefined, {maximumFractionDigits: 2})})`);
+        warnEl.style.display = parts.length ? 'block' : 'none';
+        warnEl.innerHTML = parts.length ? `⚠️ فيه حركات "مدين" من غير نسبة عمولة: ${parts.join(' + ')} — مبالغها <b>مش داخلة</b> في حساب "المدين (لنا)"، لأن الحساب بيتحسب بنسبة العمولة. افتح الحركة من سجل العمليات واضغط "تعديل" وحط نسبة العمولة.` : '';
+      }
 
       const allCurrencies = Array.from(new Set([...Object.keys(byCurrencyDebit), ...Object.keys(byCurrencyCredit)]));
 
@@ -675,10 +1100,11 @@
             <td style="color:#dc2626; font-weight:700;">${g.credit.toLocaleString()}</td>
             <td style="font-weight:800;">${net.toLocaleString()}</td>
             <td>${statusBadge}</td>
+            <td>${g.noCommission > 0 ? `<span style="color:#b45309; font-weight:700;" title="حركات مدين من غير نسبة عمولة">⚠️ ${g.noCommission.toLocaleString(undefined, {maximumFractionDigits: 2})} (${g.noCommissionCount})</span>` : '-'}</td>
           </tr>
         `;
       });
-      tbody.innerHTML = html || `<tr><td colspan="7" style="text-align:center;">${t('msg_no_data')}</td></tr>`;
+      tbody.innerHTML = html || `<tr><td colspan="8" style="text-align:center;">${t('msg_no_data')}</td></tr>`;
     },
 
     // دليل المحلات (Shop Directory) - بيانات ثابتة لكل محل: الاسم، المنطقة، النوع، العمولة
@@ -689,6 +1115,7 @@
         this.currentShopDirectory = [];
         if (!tbody) return;
         if (snapshot.empty) {
+          this.refreshShopTypeOptions();
           tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;">${t('msg_no_data')}</td></tr>`;
           return;
         }
@@ -706,7 +1133,7 @@
               <td><strong>${escapeHTML(data.name)}</strong></td>
               <td>${escapeHTML(data.region || '-')}</td>
               <td>${escapeHTML(data.type || '-')}</td>
-              <td>${data.commissionRate != null ? data.commissionRate + '%' : '-'}</td>
+              <td>${parseFloat(data.fixedUnitAmount) > 0 ? `<span class="badge badge-deposit">${data.fixedUnitAmount} ${escapeHTML(data.fixedCurrency || 'USD')} / وحدة</span>` : (data.commissionRate != null ? data.commissionRate + '%' : '-')}</td>
               <td class="no-print">
                 <button class="edit-btn" onclick="App.openShopDirectoryEditModal('${docSnap.id}')">${t('btn_edit')}</button>
                 <button class="delete-btn" onclick="App.deleteShopDirectory('${docSnap.id}')">${t('btn_delete')}</button>
@@ -714,26 +1141,66 @@
             </tr>
           `;
         });
+        this.refreshShopTypeOptions();
         tbody.innerHTML = htmlBuffer;
+      });
+    },
+
+    // أنواع المحلات الافتراضية + أي أنواع جديدة تم إضافتها يدويًا في دليل المحلات
+    DEFAULT_SHOP_TYPES: ['بردي', 'بازار', 'قطن', 'ريحه', 'حجر', 'سجاد', 'توابل'],
+
+    getAllShopTypes() {
+      const norm = s => String(s).replace(/[ةه]/g, 'ه').replace(/\s+/g, '').trim();
+      const list = [...this.DEFAULT_SHOP_TYPES];
+      (this.currentShopDirectory || []).forEach(s => {
+        const ty = (s.type || '').trim();
+        if (ty && !list.some(x => norm(x) === norm(ty))) list.push(ty);
+      });
+      return list;
+    },
+
+    // تحديث قائمة اقتراحات نوع المحل (datalist) + خيارات قوائم نوع المحل في نموذج الحركة والتعديل
+    refreshShopTypeOptions() {
+      const types = this.getAllShopTypes();
+      const dl = $('shopTypesList');
+      if (dl) dl.innerHTML = types.map(x => `<option value="${escapeHTML(x)}"></option>`).join('');
+      ['shopShopType', 'editShopShopType'].forEach(id => {
+        const sel = $(id);
+        if (!sel) return;
+        const existing = Array.from(sel.options).map(o => o.value);
+        types.forEach(x => {
+          if (!existing.includes(x) && !existing.some(v => v.replace(/[ةه]/g, 'ه') === x.replace(/[ةه]/g, 'ه'))) {
+            const opt = document.createElement('option');
+            opt.value = x; opt.textContent = x;
+            const other = Array.from(sel.options).find(o => o.value === 'أخرى');
+            sel.insertBefore(opt, other || null);
+          }
+        });
       });
     },
 
     async saveShopDirectory() {
       const name = $('shopDirName').value.trim();
       const region = $('shopDirRegion').value;
-      const type = $('shopDirType').value;
-      const commissionRate = parseFloat($('shopDirCommission').value);
+      const type = $('shopDirType').value.trim();
+      const feeFixed = $('shopDirFeeMode').value === 'fixed';
+      const fixedUnitAmount = feeFixed ? parseFloat($('shopDirFixedAmount').value) : NaN;
+      const fixedCurrency = feeFixed ? $('shopDirFixedCurrency').value : null;
+      const commissionRate = feeFixed ? NaN : parseFloat($('shopDirCommission').value);
 
       if (!name) return showToast(t('msg_enter_shop_name'), 'error');
+      if (feeFixed && !(fixedUnitAmount > 0)) return showToast('اكتب المبلغ الثابت للوحدة', 'error');
+      if (!isNaN(commissionRate) && (commissionRate < 0 || commissionRate > 100)) return showToast('نسبة العمولة يجب أن تكون بين 0 و 100', 'error');
       if (this.isDuplicate(this.currentShopDirectory, 'name', name)) return showToast(t('msg_duplicate_shop'), 'error');
 
       const btn = $('btnSaveShopDirectory'); btn.disabled = true;
       try {
         await addDoc(collection(db, "shop_directory"), {
-          name, region, type, commissionRate: isNaN(commissionRate) ? null : commissionRate, isDeleted: false, createdAt: new Date()
+          name, region, type, commissionRate: isNaN(commissionRate) ? null : commissionRate,
+          fixedUnitAmount: feeFixed ? fixedUnitAmount : null, fixedCurrency, isDeleted: false, createdAt: new Date()
         });
         showToast(t('msg_shop_saved'), 'success');
-        $('shopDirName').value = ''; $('shopDirCommission').value = '';
+        $('shopDirName').value = ''; $('shopDirType').value = ''; $('shopDirCommission').value = ''; $('shopDirFixedAmount').value = ''; $('shopDirFeeMode').value = 'percent'; toggleShopDirFeeMode('shopDir');
       } catch (e) { showToast(e.message, 'error'); }
       finally { btn.disabled = false; }
     },
@@ -749,8 +1216,13 @@
       $('editShopDirId').value = id;
       $('editShopDirName').value = item.name || '';
       $('editShopDirRegion').value = item.region || 'الجيزة';
-      $('editShopDirType').value = item.type || 'بردي';
+      $('editShopDirType').value = item.type || '';
       $('editShopDirCommission').value = (item.commissionRate != null) ? item.commissionRate : '';
+      const isFixed = parseFloat(item.fixedUnitAmount) > 0;
+      $('editShopDirFeeMode').value = isFixed ? 'fixed' : 'percent';
+      $('editShopDirFixedAmount').value = isFixed ? item.fixedUnitAmount : '';
+      $('editShopDirFixedCurrency').value = item.fixedCurrency || 'USD';
+      toggleShopDirFeeMode('editShopDir');
       $('editShopDirectoryModal').style.display = 'flex';
     },
 
@@ -760,13 +1232,18 @@
       const id = $('editShopDirId').value;
       const name = $('editShopDirName').value.trim();
       const region = $('editShopDirRegion').value;
-      const type = $('editShopDirType').value;
-      const commissionRate = parseFloat($('editShopDirCommission').value);
+      const type = $('editShopDirType').value.trim();
+      const feeFixed = $('editShopDirFeeMode').value === 'fixed';
+      const fixedUnitAmount = feeFixed ? parseFloat($('editShopDirFixedAmount').value) : NaN;
+      const fixedCurrency = feeFixed ? $('editShopDirFixedCurrency').value : null;
+      const commissionRate = feeFixed ? NaN : parseFloat($('editShopDirCommission').value);
 
       if (!name) return showToast(t('msg_enter_shop_name'), 'error');
+      if (feeFixed && !(fixedUnitAmount > 0)) return showToast('اكتب المبلغ الثابت للوحدة', 'error');
+      if (!isNaN(commissionRate) && (commissionRate < 0 || commissionRate > 100)) return showToast('نسبة العمولة يجب أن تكون بين 0 و 100', 'error');
       if (this.isDuplicate(this.currentShopDirectory, 'name', name, id)) return showToast(t('msg_duplicate_shop'), 'error');
       try {
-        await updateDoc(doc(db, "shop_directory", id), { name, region, type, commissionRate: isNaN(commissionRate) ? null : commissionRate });
+        await updateDoc(doc(db, "shop_directory", id), { name, region, type, commissionRate: isNaN(commissionRate) ? null : commissionRate, fixedUnitAmount: feeFixed ? fixedUnitAmount : null, fixedCurrency });
         showToast(t('msg_edit_saved'), 'success');
         this.closeShopDirectoryEditModal();
       } catch (e) { showToast(e.message, 'error'); }
@@ -776,7 +1253,7 @@
       if (this.currentShopDirectory.length === 0) return showToast(t('msg_no_data_export'), 'error');
       const data = this.currentShopDirectory.map((item, idx) => ({
         [t('col_idx')]: idx+1, [t('lbl_shop_name')]: item.name, [t('lbl_region')]: item.region || '',
-        [t('lbl_shop_type')]: item.type || '', [t('lbl_commission')]: item.commissionRate != null ? item.commissionRate + '%' : ''
+        [t('lbl_shop_type')]: item.type || '', [t('lbl_commission')]: parseFloat(item.fixedUnitAmount) > 0 ? (item.fixedUnitAmount + ' ' + (item.fixedCurrency || 'USD') + ' / وحدة') : (item.commissionRate != null ? item.commissionRate + '%' : '')
       }));
       const ws = XLSX.utils.json_to_sheet(data); const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, t('sheet_shop_directory')); XLSX.writeFile(wb, "Shop_Directory.xlsx");
@@ -911,7 +1388,7 @@
 
       const cashRecords = this.getCashAviationRecords();
       if (cashRecords.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;">لا توجد عمليات كاش مطابقة (تحتوي على "cash" في رقم الملف)</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="14" style="text-align:center;">لا توجد عمليات كاش مطابقة (تحتوي على "cash" في رقم الملف)</td></tr>';
         return;
       }
 
@@ -928,14 +1405,38 @@
             <td>${typeBadge}</td>
             <td><strong>${escapeHTML(item.airlineName)}</strong></td>
             <td>${escapeHTML(item.fileCode || '-')}</td>
+            <td>${escapeHTML(item.pnrNumber || '-')}</td>
+            <td>${escapeHTML(item.ticketNumber || '-')}</td>
+            <td>${item.issueDate ? new Date(item.issueDate).toLocaleDateString('en-GB') : '-'}</td>
             <td>${totalSelling.toLocaleString()}</td>
             <td>${totalActual.toLocaleString()}</td>
             <td style="font-weight:700; color:${profitColor};">${netProfit.toLocaleString()}</td>
             <td>${this.AVIATION_COMMISSION_RATE}%</td>
             <td style="font-weight:700; color:#16a34a;">${commissionAmount.toLocaleString(undefined, {maximumFractionDigits: 2})}</td>
+            <td>${item.commissionPaid ? '<span class="badge badge-deposit">تم الصرف</span>' : '<span class="badge badge-advance">قيد الاعتماد</span>'}</td>
+            <td class="no-print">${item.commissionPaid
+              ? `<button class="unapprove-btn" onclick="App.unapproveAviationCommission('${item.id}')">إلغاء الاعتماد</button>`
+              : `<button class="approve-btn" onclick="App.approveAviationCommission('${item.id}')">اعتماد</button>`}</td>
           </tr>
         `;
       }).join('');
+    },
+
+    // اعتماد عمولة الطيران وترحيلها: تتغير حالتها إلى "تم الصرف"
+    async approveAviationCommission(id) {
+      if (!confirm('تأكيد اعتماد العمولة وترحيلها؟')) return;
+      try {
+        await updateDoc(doc(db, "aviation_records", id), { commissionPaid: true, commissionPaidAt: new Date() });
+        showToast('تم اعتماد العمولة — تم الصرف', 'success');
+      } catch (e) { showToast(e.message, 'error'); }
+    },
+
+    async unapproveAviationCommission(id) {
+      if (!confirm('تأكيد إلغاء اعتماد العمولة؟')) return;
+      try {
+        await updateDoc(doc(db, "aviation_records", id), { commissionPaid: false });
+        showToast('تم إلغاء اعتماد العمولة', 'success');
+      } catch (e) { showToast(e.message, 'error'); }
     },
 
     exportAviationCommissionList() {
@@ -946,9 +1447,11 @@
         const { totalSelling, totalActual, netProfit } = this.calcAviationNetProfit(item);
         const commissionAmount = netProfit * (this.AVIATION_COMMISSION_RATE / 100);
         return {
-          "م": idx+1, "نوع العملية": item.transactionType || 'بيع', "شركة الطيران": item.airlineName, "رقم الملف": item.fileCode,
+          "م": idx+1, "نوع العملية": item.transactionType || 'بيع', "شركة الطيران": item.airlineName, "رقم الملف": item.fileCode, "PNR": item.pnrNumber || '', "رقم التذكرة": item.ticketNumber || '',
+          "تاريخ الإصدار": item.issueDate ? new Date(item.issueDate).toLocaleDateString('en-GB') : '',
           "إجمالي سعر البيع": totalSelling, "إجمالي القيمة الفعلية": totalActual, "صافي الربح": netProfit,
-          "نسبة العمولة": this.AVIATION_COMMISSION_RATE + '%', "قيمة العمولة": commissionAmount
+          "نسبة العمولة": this.AVIATION_COMMISSION_RATE + '%', "قيمة العمولة": commissionAmount,
+          "الحالة": item.commissionPaid ? 'تم الصرف' : 'قيد الاعتماد'
         };
       });
       const ws = XLSX.utils.json_to_sheet(data); const wb = XLSX.utils.book_new();
@@ -973,6 +1476,7 @@
       const notes = $('aviationNotes').value.trim();
 
       if (!airlineName || !pnrNumber || isNaN(ticketCost)) return showToast('يرجى ملء الحقول الأساسية', 'error');
+      if (ticketCost < 0 || (sellingPrice != null && sellingPrice < 0) || passengersCount < 0) return showToast('لا يمكن إدخال قيمة سالبة في التكلفة أو سعر البيع أو عدد المسافرين', 'error');
 
       const btn = $('btnSaveAviation'); btn.disabled = true;
       try {
@@ -1036,6 +1540,7 @@
       const notes = $('editAviationNotes').value.trim();
 
       if (!airlineName || !pnrNumber || isNaN(ticketCost)) return showToast('يرجى ملء الحقول المطلوبة', 'error');
+      if (ticketCost < 0 || (sellingPrice != null && sellingPrice < 0) || passengersCount < 0) return showToast('لا يمكن إدخال قيمة سالبة في التكلفة أو سعر البيع أو عدد المسافرين', 'error');
       try {
         await updateDoc(doc(db, "aviation_records", id), {
           transactionType, airlineName, pnrNumber, ticketNumber, passengerName, fileCode,
@@ -1081,21 +1586,30 @@
           return;
         }
 
-        let idx = 1;
-        let htmlBuffer = '';
         snapshot.forEach(docSnap => {
           const data = docSnap.data(); data.id = docSnap.id;
           if (data.isDeleted) return;
           this.currentTickets.push(data);
+        });
+        const stock = this.computeTicketStock().byRecord;
 
+        let idx = 1;
+        let htmlBuffer = '';
+        this.currentTickets.forEach(data => {
           const dateStr = data.createdAt ? new Date(data.createdAt.seconds * 1000).toLocaleDateString('en-GB') : '-';
           const actionBadge = data.action === 'صرف' ? '<span class="badge badge-deduction">صرف</span>' : '<span class="badge badge-deposit">إضافة</span>';
 
+          // تاريخ الصلاحية: بيتلوّن أحمر بس لو الدفعة منتهية وفيها تذاكر لسه ماتصرفتش (المصروف بالكامل ما بيتحسبش منتهي)
           let expiryStr = '-';
           if (data.expiryDate) {
             const expiryDateObj = new Date(data.expiryDate);
-            const isExpired = expiryDateObj < new Date(new Date().toDateString());
-            expiryStr = `<span style="${isExpired ? 'color:#dc2626; font-weight:700;' : ''}">${expiryDateObj.toLocaleDateString('en-GB')}</span>`;
+            const dateText = expiryDateObj.toLocaleDateString('en-GB');
+            const st = data.action === 'صرف' ? null : stock[data.id];
+            if (!st) expiryStr = `<span>${dateText}</span>`;
+            else if (st.expired && st.remaining > 0) expiryStr = `<span style="color:#dc2626; font-weight:700;">${dateText}</span> <small style="color:#dc2626;">(منتهية — متبقي ${st.remaining})</small>`;
+            else if (st.expired) expiryStr = `<span style="color:#64748b;">${dateText}</span> <small style="color:#16a34a;">✓ مصروفة بالكامل</small>`;
+            else if (st.remaining < (parseFloat(data.qty) || 0)) expiryStr = `<span>${dateText}</span> <small style="color:#64748b;">(متبقي ${st.remaining})</small>`;
+            else expiryStr = `<span>${dateText}</span>`;
           }
 
           htmlBuffer += `
@@ -1110,8 +1624,8 @@
               <td>${escapeHTML(data.notes || '-')}</td>
               <td>${dateStr}</td>
               <td class="no-print">
-                <button class="edit-btn" onclick="App.openTicketEditModal('${docSnap.id}')">تعديل</button>
-                <button class="delete-btn" onclick="App.deleteTicket('${docSnap.id}')">حذف</button>
+                <button class="edit-btn" onclick="App.openTicketEditModal('${data.id}')">تعديل</button>
+                <button class="delete-btn" onclick="App.deleteTicket('${data.id}')">حذف</button>
               </td>
             </tr>
           `;
@@ -1122,10 +1636,18 @@
       });
     },
 
-    renderFixedTicketRows() {
+    renderFixedTicketRows(preserve = false) {
       const tbody = $('ticketItemsTableBody');
+      // لو بنحدّث القايمة بسبب إضافة/حذف مزار، نحتفظ بالكميات والتواريخ اللي اتكتبت بالفعل
+      const kept = {};
+      if (preserve) {
+        tbody.querySelectorAll('tr').forEach(tr => {
+          const name = tr.querySelector('.ticket-row-name')?.dataset.name;
+          if (name) kept[name] = { qty: tr.querySelector('.ticket-row-qty').value, expiry: tr.querySelector('.ticket-row-expiry').value };
+        });
+      }
       tbody.innerHTML = '';
-      TICKET_ATTRACTIONS.forEach(attraction => {
+      this.getAllAttractions().forEach(attraction => {
         const tr = document.createElement('tr');
 
         const nameTd = document.createElement('td');
@@ -1144,9 +1666,178 @@
         expiryInput.type = 'date'; expiryInput.className = 'ticket-row-expiry';
         expiryTd.appendChild(expiryInput);
 
+        if (kept[attraction]) { qtyInput.value = kept[attraction].qty; expiryInput.value = kept[attraction].expiry; }
         tr.appendChild(nameTd); tr.appendChild(qtyTd); tr.appendChild(expiryTd);
         tbody.appendChild(tr);
       });
+    },
+
+    // ===== المزارات: القايمة الأساسية + المزارات المضافة من صفحة "المزارات" =====
+    getAllAttractions() {
+      const list = [...TICKET_ATTRACTIONS];
+      (this.customAttractions || []).forEach(c => {
+        if (c.name && !list.some(n => normalizeArabicText(n) === normalizeArabicText(c.name))) list.push(c.name);
+      });
+      return list;
+    },
+
+    listenToTicketAttractions() {
+      onSnapshot(query(collection(db, "ticket_attractions"), orderBy("createdAt", "asc")), (snapshot) => {
+        this.customAttractions = [];
+        snapshot.forEach(d => { const data = d.data(); if (!data.isDeleted) this.customAttractions.push({ id: d.id, ...data }); });
+        this.renderFixedTicketRows(true);
+        this.renderTicketAttractionsPage();
+      }, (err) => console.error('attractions listener', err));
+    },
+
+    renderTicketAttractionsPage() {
+      const tbody = $('ticketAttractionsTableBody');
+      if (!tbody) return;
+      let html = ''; let idx = 1;
+      TICKET_ATTRACTIONS.forEach(name => {
+        html += `<tr><td>${idx++}</td><td><strong>${escapeHTML(name)}</strong></td><td><span class="badge">أساسي</span></td><td class="no-print">-</td></tr>`;
+      });
+      this.customAttractions.forEach(c => {
+        if (TICKET_ATTRACTIONS.some(n => normalizeArabicText(n) === normalizeArabicText(c.name))) return;
+        html += `<tr><td>${idx++}</td><td><strong>${escapeHTML(c.name)}</strong></td><td><span class="badge badge-deposit">مضاف</span></td><td class="no-print"><button class="delete-btn" onclick="App.deleteTicketAttraction('${c.id}')">${t('btn_delete')}</button></td></tr>`;
+      });
+      tbody.innerHTML = html;
+    },
+
+    async saveTicketAttraction() {
+      const input = $('newAttractionName');
+      const name = input.value.trim().replace(/\s+/g, ' ');
+      if (!name) return showToast('يرجى كتابة اسم المزار', 'error');
+      if (this.getAllAttractions().some(n => normalizeArabicText(n) === normalizeArabicText(name))) return showToast('المزار ده موجود بالفعل في القايمة', 'error');
+      const btn = $('btnSaveAttraction'); btn.disabled = true;
+      try {
+        await addDoc(collection(db, "ticket_attractions"), { name, createdAt: new Date() });
+        showToast('تم إضافة المزار بنجاح', 'success');
+        input.value = ''; input.focus();
+      } catch (e) { showToast(e.message, 'error'); }
+      btn.disabled = false;
+    },
+
+    // ===== سلة المحذوفات + سجل التغييرات =====
+    trashItems: [],
+    auditItems: [],
+
+    openAuditPage() {
+      const nameInput = $('actorNameInput');
+      if (nameInput) { try { nameInput.value = localStorage.getItem('actorName') || ''; } catch (e) { /* ignore */ } }
+      const sectionOptions = '<option value="">كل الأقسام</option>' + Object.entries(AUDIT_SECTIONS).map(([k, s]) => `<option value="${k}">${s.label}</option>`).join('');
+      ['trashSectionFilter', 'auditSectionFilter'].forEach(id => {
+        const el = $(id); if (!el) return; const cur = el.value; el.innerHTML = sectionOptions; el.value = cur;
+      });
+      this.loadTrash();
+      this.loadAuditLog();
+    },
+
+    switchAuditPane(pane) {
+      $('auditPaneTrash').style.display = pane === 'trash' ? 'block' : 'none';
+      $('auditPaneLog').style.display = pane === 'log' ? 'block' : 'none';
+      $('auditPaneTrashBtn').className = pane === 'trash' ? 'submit-btn' : 'print-btn';
+      $('auditPaneLogBtn').className = pane === 'log' ? 'submit-btn' : 'print-btn';
+    },
+
+    saveActorName() {
+      const v = $('actorNameInput').value.trim();
+      try { localStorage.setItem('actorName', v); } catch (e) { /* ignore */ }
+      showToast(v ? 'تم حفظ الاسم، هيتسجل مع أي تعديل أو حذف' : 'تم مسح الاسم', 'success');
+    },
+
+    async loadTrash() {
+      const tbody = $('trashTableBody'); if (!tbody) return;
+      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;">جاري التحميل...</td></tr>';
+      try {
+        const results = await Promise.all(Object.keys(AUDIT_SECTIONS).map(async col => {
+          const snap = await getDocs(query(collection(db, col), where('isDeleted', '==', true)));
+          const items = []; snap.forEach(d => items.push({ col, id: d.id, data: d.data() })); return items;
+        }));
+        const toMs = (v) => (v && typeof v.toDate === 'function') ? v.toDate().getTime() : (v instanceof Date ? v.getTime() : 0);
+        this.trashItems = results.flat().sort((x, y) => toMs(y.data.deletedAt) - toMs(x.data.deletedAt));
+        this.renderTrash();
+      } catch (e) {
+        tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:#dc2626;">تعذر تحميل المحذوفات: ${escapeHTML(e.message)}</td></tr>`;
+      }
+    },
+
+    renderTrash() {
+      const tbody = $('trashTableBody'); if (!tbody) return;
+      const section = $('trashSectionFilter').value;
+      const q = normalizeSearchText($('trashSearch').value);
+      const rows = this.trashItems.filter(it => (!section || it.col === section) &&
+        (!q || normalizeSearchText(AUDIT_SECTIONS[it.col].describe(it.data) + ' ' + AUDIT_SECTIONS[it.col].label).includes(q)));
+      if (rows.length === 0) { tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;">سلة المحذوفات فاضية</td></tr>'; return; }
+      const fmtDate = (v) => (v && typeof v.toDate === 'function') ? v.toDate().toLocaleString('en-GB') : '-';
+      tbody.innerHTML = rows.map((it, i) => `
+        <tr>
+          <td>${i + 1}</td>
+          <td><span class="badge">${escapeHTML(AUDIT_SECTIONS[it.col].label)}</span></td>
+          <td><strong>${escapeHTML(AUDIT_SECTIONS[it.col].describe(it.data) || '-')}</strong></td>
+          <td style="white-space:nowrap;">${fmtDate(it.data.deletedAt)}</td>
+          <td><bdi>${escapeHTML(it.data.deletedBy || it.data.updatedBy || '-')}</bdi></td>
+          <td class="no-print"><button class="approve-btn" onclick="App.restoreTrashItem('${it.col}','${it.id}')">↩️ استرجاع</button></td>
+        </tr>`).join('');
+    },
+
+    async restoreTrashItem(col, id) {
+      const item = this.trashItems.find(it => it.col === col && it.id === id); if (!item) return;
+      const section = AUDIT_SECTIONS[col]; const label = section.describe(item.data);
+      // منع تكرار اسم موجود بالفعل في القوائم اللي الاسم فيها لازم يكون فريد
+      if (col === 'shop_directory' && this.isDuplicate(this.currentShopDirectory, 'name', item.data.name)) return showToast('فيه محل بنفس الاسم موجود حاليًا، مينفعش الاسترجاع', 'error');
+      if (col === 'ticket_attractions' && this.getAllAttractions().some(n => normalizeArabicText(n) === normalizeArabicText(item.data.name || ''))) return showToast('المزار ده موجود بالفعل في القايمة', 'error');
+      if (col === 'settlement_records' && this.isDuplicateSettlement(item.data.fileCode, item.data.guideName)) {
+        if (!confirm('فيه تصفية بنفس رقم الملف والأوبريتور موجودة حاليًا. هل تريد الاسترجاع برضه؟')) return;
+      } else if (!confirm(`استرجاع "${label || section.label}"؟`)) return;
+      try {
+        await updateDoc(doc(db, col, id), { isDeleted: false, deletedAt: null, restoredAt: new Date() }, { label });
+        this.trashItems = this.trashItems.filter(it => !(it.col === col && it.id === id));
+        this.renderTrash();
+        showToast('تم الاسترجاع بنجاح', 'success');
+        this.loadAuditLog();
+      } catch (e) { showToast(e.message, 'error'); }
+    },
+
+    async loadAuditLog() {
+      const tbody = $('auditTableBody'); if (!tbody) return;
+      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;">جاري التحميل...</td></tr>';
+      try {
+        const snap = await getDocs(query(collection(db, 'audit_log'), orderBy('at', 'desc'), limit(300)));
+        this.auditItems = []; snap.forEach(d => this.auditItems.push({ id: d.id, ...d.data() }));
+        this.renderAuditLog();
+      } catch (e) {
+        tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:#dc2626;">تعذر تحميل السجل: ${escapeHTML(e.message)}</td></tr>`;
+      }
+    },
+
+    renderAuditLog() {
+      const tbody = $('auditTableBody'); if (!tbody) return;
+      const section = $('auditSectionFilter').value, action = $('auditActionFilter').value;
+      const q = normalizeSearchText($('auditSearch').value);
+      const actionMeta = { update: ['تعديل', 'badge-advance'], delete: ['حذف', 'badge-deduction'], restore: ['استرجاع', 'badge-deposit'] };
+      const rows = this.auditItems.filter(e => (!section || e.collection === section) && (!action || e.action === action) &&
+        (!q || normalizeSearchText([e.label, e.by, e.collectionLabel].join(' ')).includes(q)));
+      if (rows.length === 0) { tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;">مفيش تغييرات مسجلة</td></tr>'; return; }
+      tbody.innerHTML = rows.map(e => {
+        const when = (e.at && typeof e.at.toDate === 'function') ? e.at.toDate().toLocaleString('en-GB') : '-';
+        const [actionLabel, cls] = actionMeta[e.action] || [e.action, 'badge'];
+        const details = Object.entries(e.changes || {}).map(([k, v]) =>
+          `<div><span style="color:#64748b;">${escapeHTML(AUDIT_FIELD_LABELS[k] || k)}:</span> <s style="color:#dc2626;">${escapeHTML(v.from || '—')}</s> ← <b style="color:#16a34a;">${escapeHTML(v.to || '—')}</b></div>`).join('') || '-';
+        return `<tr>
+          <td style="white-space:nowrap;">${when}</td>
+          <td>${escapeHTML(e.collectionLabel || e.collection || '-')}</td>
+          <td><span class="badge ${cls}">${actionLabel}</span></td>
+          <td><strong>${escapeHTML(e.label || '-')}</strong></td>
+          <td style="text-align:right; min-width:220px;">${details}</td>
+          <td><bdi>${escapeHTML(e.by || '-')}</bdi></td>
+        </tr>`;
+      }).join('');
+    },
+
+    async deleteTicketAttraction(id) {
+      if (!confirm('تأكيد حذف المزار من القايمة؟ (التذاكر المسجلة قبل كده مش هتتأثر)')) return;
+      try { await deleteDocAsync(doc(db, "ticket_attractions", id)); showToast(t('msg_deleted'), 'success'); } catch (e) { showToast(e.message, 'error'); }
     },
 
     resetTicketForm() {
@@ -1184,15 +1875,27 @@
           });
         }
         showToast('تم حفظ التذاكر بنجاح', 'success');
-        if (action === 'صرف') this.printTicketReceipt({ fileCode, guideName, notes, rows: validRows });
+        if (action === 'صرف') this.printTicketReceipt({ fileCode, guideName, notes, rows: validRows, issuedAt: new Date() });
         this.resetTicketForm();
       } catch (e) { showToast(e.message, 'error'); } 
       finally { btn.disabled = false; }
     },
 
     // بناء إيصال صرف تذاكر وطباعته فورًا، مع سطر توقيع للشخص المستلم
-    printTicketReceipt({ fileCode, guideName, notes, rows }) {
-      const todayStr = new Date().toLocaleDateString('en-GB');
+    // بنطبع من iframe مخفي جوه نفس الصفحة (مش نافذة منبثقة) عشان حاجب النوافذ المنبثقة ومشاكل التوقيت ما تعطّلش الطباعة
+    printTicketReceipt(data) {
+      this.lastTicketReceipt = data;
+      const btn = $('btnReprintReceipt'); if (btn) btn.style.display = 'inline-block';
+      this.printHtmlInFrame(this.buildTicketReceiptHtml(data));
+    },
+
+    reprintLastTicketReceipt() {
+      if (!this.lastTicketReceipt) return showToast('مفيش إيصال سابق لإعادة طباعته', 'error');
+      this.printHtmlInFrame(this.buildTicketReceiptHtml(this.lastTicketReceipt));
+    },
+
+    buildTicketReceiptHtml({ fileCode, guideName, notes, rows, issuedAt }) {
+      const todayStr = (issuedAt ? new Date(issuedAt) : new Date()).toLocaleDateString('en-GB');
       const rowsHtml = rows.map((r, i) => `
         <tr>
           <td>${i + 1}</td>
@@ -1209,6 +1912,7 @@
           <meta charset="UTF-8">
           <title>إيصال صرف تذاكر</title>
           <style>
+            @page { size: A4; margin: 12mm; }
             body { font-family: Arial, Tahoma, sans-serif; padding: 30px; color: #111; }
             .report-header { text-align: center; margin-bottom: 25px; }
             .report-header h2 { font-size: 20px; font-weight: 800; margin-bottom: 4px; }
@@ -1248,25 +1952,43 @@
         </body>
         </html>
       `;
+      return receiptHtml;
+    },
 
-      const printWindow = window.open('', '_blank', 'width=800,height=900');
-      if (!printWindow) { showToast('يرجى السماح بالنوافذ المنبثقة (Popups) لطباعة الإيصال', 'error'); return; }
-      printWindow.document.open();
-      printWindow.document.write(receiptHtml);
-      printWindow.document.close();
-      printWindow.onload = () => {
-        printWindow.focus();
-        printWindow.print();
+    printHtmlInFrame(html) {
+      const old = document.getElementById('printFrame'); if (old) old.remove();
+      const iframe = document.createElement('iframe');
+      iframe.id = 'printFrame';
+      iframe.setAttribute('aria-hidden', 'true');
+      // مش display:none عشان بعض المتصفحات بتطبع صفحة فاضية لو الإطار مخفي، فبنخليه برا الشاشة بحجم حقيقي
+      iframe.style.cssText = 'position:fixed; left:-10000px; top:0; width:800px; height:1000px; border:0; opacity:0; pointer-events:none;';
+      document.body.appendChild(iframe);
+
+      const win = iframe.contentWindow;
+      const frameDoc = win.document;
+      frameDoc.open(); frameDoc.write(html); frameDoc.close();
+
+      const cleanup = () => { setTimeout(() => iframe.remove(), 500); };
+      win.addEventListener('afterprint', cleanup);
+      setTimeout(cleanup, 120000); // احتياطي لو afterprint ماجاش
+
+      const doPrint = () => {
+        try { win.focus(); win.print(); }
+        catch (e) { showToast('تعذر فتح شاشة الطباعة، اضغط "إعادة طباعة آخر إيصال"', 'error'); }
       };
+      // بنستنى الخطوط/التخطيط يخلصوا قبل ما نفتح شاشة الطباعة (عشان ما تظهرش فاضية)
+      const fontsReady = (frameDoc.fonts && frameDoc.fonts.ready) ? frameDoc.fonts.ready : Promise.resolve();
+      fontsReady.then(() => setTimeout(doPrint, 250));
     },
 
     // يطابق اسم مزار جاي من ملف إكسيل مع القائمة الثابتة، بمطابقة تامة أولاً وبعدين مطابقة جزئية (احتواء) كحل احتياطي
     matchAttractionName(rawName) {
       const norm = normalizeArabicText(rawName);
       if (!norm) return null;
-      let found = TICKET_ATTRACTIONS.find(a => normalizeArabicText(a) === norm);
+      const all = this.getAllAttractions();
+      let found = all.find(a => normalizeArabicText(a) === norm);
       if (found) return found;
-      found = TICKET_ATTRACTIONS.find(a => norm.includes(normalizeArabicText(a)) || normalizeArabicText(a).includes(norm));
+      found = all.find(a => norm.includes(normalizeArabicText(a)) || normalizeArabicText(a).includes(norm));
       return found || null;
     },
 
@@ -1317,15 +2039,16 @@
       const nameSelect = $('editTicketName');
       nameSelect.innerHTML = '';
       const currentName = item.ticketName || '';
-      const options = TICKET_ATTRACTIONS.includes(currentName) || !currentName
-        ? TICKET_ATTRACTIONS
-        : [currentName, ...TICKET_ATTRACTIONS];
+      const allAttractions = this.getAllAttractions();
+      const options = allAttractions.includes(currentName) || !currentName
+        ? allAttractions
+        : [currentName, ...allAttractions];
       options.forEach(name => {
         const opt = document.createElement('option');
         opt.value = name; opt.textContent = name;
         nameSelect.appendChild(opt);
       });
-      nameSelect.value = currentName || TICKET_ATTRACTIONS[0];
+      nameSelect.value = currentName || allAttractions[0];
 
       $('editTicketGuide').value = item.guideName || '';
       $('editTicketQty').value = item.qty || '';
@@ -1367,27 +2090,45 @@
       XLSX.utils.book_append_sheet(wb, ws, "التذاكر"); XLSX.writeFile(wb, "Tickets_List.xlsx");
     },
 
+    // حساب مخزون التذاكر بطريقة "الصرف بيتخصم من أقرب صلاحية الأول" (FIFO بتاريخ الانتهاء):
+    //  - كل حركة "وارد" بتتعامل كدفعة ليها تاريخ صلاحية، والتذاكر المصروفة بتخلّص الدفعات من الأقرب انتهاءً للأبعد (من غير تاريخ = آخر حاجة)
+    //  - "المنتهي" = اللي فضل من دفعات صلاحيتها عدّت ولسه ماتصرفش (مش كل كمية الدفعة)
+    //  - byName: الإجماليات لكل مزار، byRecord: المتبقي من كل دفعة وارد
+    computeTicketStock() {
+      const todayStart = new Date(new Date().toDateString());
+      const byName = {}, byRecord = {};
+      const groups = {};
+      (this.currentTickets || []).forEach(t => {
+        const name = (t.ticketName || '').trim() || 'غير محدد';
+        (groups[name] = groups[name] || { incoming: [], issued: 0 });
+        const qty = parseFloat(t.qty) || 0;
+        if (t.action === 'صرف') groups[name].issued += qty; else groups[name].incoming.push({ rec: t, qty });
+      });
+
+      Object.entries(groups).forEach(([name, g]) => {
+        const seconds = (r) => (r.createdAt && r.createdAt.seconds) || 0;
+        const expMs = (r) => r.expiryDate ? new Date(r.expiryDate).getTime() : Infinity;
+        const batches = g.incoming.slice().sort((x, y) => (expMs(x.rec) - expMs(y.rec)) || (seconds(x.rec) - seconds(y.rec)));
+        let toIssue = g.issued, added = 0, expired = 0;
+        batches.forEach(b => {
+          const take = Math.min(b.qty, Math.max(toIssue, 0));
+          toIssue -= take;
+          const remaining = b.qty - take;
+          const isExpired = !!b.rec.expiryDate && new Date(b.rec.expiryDate) < todayStart;
+          added += b.qty;
+          if (isExpired) expired += remaining;
+          if (b.rec.id) byRecord[b.rec.id] = { remaining, issued: take, expired: isExpired };
+        });
+        byName[name] = { added, deducted: g.issued, expired, balance: added - g.issued - expired };
+      });
+      return { byName, byRecord };
+    },
+
     updateTicketsBalance() {
       const tbody = $('ticketsBalanceTableBody');
       if (!tbody) return;
 
-      const today = new Date(new Date().toDateString());
-      const grouped = {};
-      this.currentTickets.forEach(t => {
-        const name = (t.ticketName || '').trim() || 'بدون اسم مزار';
-        if (!grouped[name]) grouped[name] = { added: 0, deducted: 0, expired: 0 };
-        const qty = parseFloat(t.qty) || 0;
-        if (t.action === 'صرف') {
-          grouped[name].deducted += qty;
-        } else {
-          grouped[name].added += qty;
-          // نحسب الكمية منتهية الصلاحية من دفعات الإضافة اللي فات تاريخ صلاحيتها فقط
-          if (t.expiryDate) {
-            const expiryDateObj = new Date(t.expiryDate);
-            if (expiryDateObj < today) grouped[name].expired += qty;
-          }
-        }
-      });
+      const grouped = this.computeTicketStock().byName;
 
       const names = Object.keys(grouped).sort((a, b) => a.localeCompare(b, 'ar'));
       if (names.length === 0) {
@@ -1411,9 +2152,10 @@
           </tr>
         `;
       }).join('');
+
     },
 
-    exportTicketsBalance() {
+exportTicketsBalance() {
       const table = $('ticketsBalanceTable');
       const rows = table.querySelectorAll('tbody tr');
       if (rows.length === 0 || (rows.length === 1 && rows[0].children.length === 1)) return showToast('لا توجد بيانات', 'error');
@@ -1427,13 +2169,11 @@
       onSnapshot(q, (snapshot) => {
         const tbody = $('settlementsTableBody');
         const archiveTbody = $('settlementsArchiveTableBody');
-        const operatorSelect = $('operatorFilterSelect');
-        const archiveOperatorSelect = $('archiveOperatorFilterSelect');
 
         this.currentSettlements = [];
         if (snapshot.empty) {
-          if (tbody) tbody.innerHTML = '<tr><td colspan="12" style="text-align:center;">لا توجد تصفيات مسجلة</td></tr>';
-          if (archiveTbody) archiveTbody.innerHTML = '<tr><td colspan="13" style="text-align:center;">لا توجد تصفيات معتمدة في الأرشيف</td></tr>';
+          if (tbody) tbody.innerHTML = '<tr><td colspan="16" style="text-align:center;">لا توجد تصفيات مسجلة</td></tr>';
+          if (archiveTbody) archiveTbody.innerHTML = '<tr><td colspan="17" style="text-align:center;">لا توجد تصفيات معتمدة في الأرشيف</td></tr>';
           this.updateMasterDashboard();
           return;
         }
@@ -1451,20 +2191,24 @@
 
           if (data.guideName) guidesSet.add(data.guideName.trim());
 
-          const calcs = this.calculateSettlementValues(data.revenue, data.expenses, data.exchangeRate);
+          const calcs = this.calculateSettlementValues(data.revenue, data.expenses, data.exchangeRate, data.fileType);
           const dateStr = data.createdAt ? new Date(data.createdAt.seconds * 1000).toLocaleDateString('en-GB') : '-';
 
           if (data.isApproved) {
             archiveHtmlBuffer += `
-              <tr data-guide="${escapeHTML(data.guideName || '')}">
+              <tr data-guide="${escapeHTML(data.guideName || '')}" data-month="${escapeHTML(getMonthNameFromFileCode(data.fileCode))}" data-filecode="${escapeHTML(data.fileCode || '')}">
                 <td>${archiveIdx++}</td>
                 <td><strong>${escapeHTML(data.fileCode || '-')}</strong></td>
+                <td>${escapeHTML(getMonthNameFromFileCode(data.fileCode) || '-')}</td>
                 <td>${escapeHTML(data.guideName || '-')}</td>
+                <td>${escapeHTML(data.fileName || '-')}</td>
+                <td>${data.paxCount != null ? data.paxCount : '-'}</td>
+                <td>${data.fileType === 'opt' ? 'OPT' : 'عادي'}</td>
                 <td>${calcs.revenue.toLocaleString()}</td>
                 <td>${calcs.expenses.toLocaleString()}</td>
                 <td>${calcs.profit.toLocaleString()}</td>
                 <td>${calcs.netAfterTax.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td>
-                <td>10%</td>
+                <td>${calcs.commissionRatePercent}%</td>
                 <td style="font-weight:700; color:#16a34a;">${calcs.commissionAmount.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td>
                 <td>${escapeHTML(data.notes || '-')}</td>
                 <td><span class="badge badge-archive">معتمد</span></td>
@@ -1477,15 +2221,19 @@
             `;
           } else {
             htmlBuffer += `
-              <tr data-guide="${escapeHTML(data.guideName || '')}">
+              <tr data-guide="${escapeHTML(data.guideName || '')}" data-month="${escapeHTML(getMonthNameFromFileCode(data.fileCode))}" data-filecode="${escapeHTML(data.fileCode || '')}">
                 <td>${idx++}</td>
                 <td><strong>${escapeHTML(data.fileCode || '-')}</strong></td>
+                <td>${escapeHTML(getMonthNameFromFileCode(data.fileCode) || '-')}</td>
                 <td>${escapeHTML(data.guideName || '-')}</td>
+                <td>${escapeHTML(data.fileName || '-')}</td>
+                <td>${data.paxCount != null ? data.paxCount : '-'}</td>
+                <td>${data.fileType === 'opt' ? 'OPT' : 'عادي'}</td>
                 <td>${calcs.revenue.toLocaleString()}</td>
                 <td>${calcs.expenses.toLocaleString()}</td>
                 <td>${calcs.profit.toLocaleString()}</td>
                 <td>${calcs.netAfterTax.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td>
-                <td>10%</td>
+                <td>${calcs.commissionRatePercent}%</td>
                 <td style="font-weight:700; color:#16a34a;">${calcs.commissionAmount.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td>
                 <td>${escapeHTML(data.notes || '-')}</td>
                 <td>${dateStr}</td>
@@ -1499,28 +2247,285 @@
           }
         });
 
-        if (tbody) tbody.innerHTML = htmlBuffer || '<tr><td colspan="12" style="text-align:center;">لا توجد تصفيات جارية</td></tr>';
-        if (archiveTbody) archiveTbody.innerHTML = archiveHtmlBuffer || '<tr><td colspan="13" style="text-align:center;">لا توجد تصفيات معتمدة في الأرشيف</td></tr>';
+        if (tbody) tbody.innerHTML = htmlBuffer || '<tr><td colspan="16" style="text-align:center;">لا توجد تصفيات جارية</td></tr>';
+        if (archiveTbody) archiveTbody.innerHTML = archiveHtmlBuffer || '<tr><td colspan="17" style="text-align:center;">لا توجد تصفيات معتمدة في الأرشيف</td></tr>';
 
-        const optionsHtml = '<option value="">-- جميع الأوبريتورز / المرشدين --</option>' + 
-          Array.from(guidesSet).map(g => `<option value="${escapeHTML(g)}">${escapeHTML(g)}</option>`).join('');
-        
-        if (operatorSelect) {
-          const curVal = operatorSelect.value;
-          operatorSelect.innerHTML = optionsHtml;
-          operatorSelect.value = curVal;
-        }
-        if (archiveOperatorSelect) {
-          const curVal = archiveOperatorSelect.value;
-          archiveOperatorSelect.innerHTML = optionsHtml;
-          archiveOperatorSelect.value = curVal;
-        }
+        // إعادة تطبيق البحث الحالي (لو فيه) بعد أي تحديث للبيانات
+        applySettlementFilter('list');
+        applySettlementFilter('archive');
 
         this.updateSettlementTotalCommission();
         this.updateArchiveSettlementTotalCommission();
         this.updateMasterDashboard();
+        this.renderSettlementAnalysis();
       });
     },
+
+    // ===== صفحة "تحليل البيانات" في قسم تصفية الأوبريتور =====
+    // 1) الربح حسب الشهر وعدد الملفات لكل أوبريتور   2) مبلغ العمولة حسب الشهر وعدد الأفراد لكل أوبريتور
+    renderSettlementAnalysis() {
+      const opSelect = $('analysisOperatorFilter');
+      const profitBody = $('analysisProfitTableBody');
+      const commissionBody = $('analysisCommissionTableBody');
+      if (!opSelect || !profitBody || !commissionBody) return;
+
+      const fmt = (n) => (n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const records = (this.currentSettlements || []).filter(s => !s.isDeleted);
+
+      // تحديث قائمة الأوبريتورز مع الحفاظ على الاختيار الحالي
+      const operators = [...new Set(records.map(s => (s.guideName || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ar'));
+      const selectedOp = opSelect.value;
+      opSelect.innerHTML = '<option value="">كل الأوبريتورز</option>' + operators.map(o => `<option value="${escapeHTML(o)}">${escapeHTML(o)}</option>`).join('');
+      opSelect.value = operators.includes(selectedOp) ? selectedOp : '';
+
+      const filtered = opSelect.value ? records.filter(s => (s.guideName || '').trim() === opSelect.value) : records;
+
+      // تجميع كل سجل حسب (الأوبريتور + الشهر/السنة) — بيانات الجداول التفصيلية
+      const profitGroups = {};     // operator|sortKey -> {operator, label, sortKey, fileCount, totalProfit}
+      const commissionGroups = {}; // operator|sortKey -> {operator, label, sortKey, totalPax, totalCommission}
+      // تجميع إجمالي لكل أوبريتور (بغض النظر عن فلتر الأوبريتور) — لمخطط المقارنة بين الأوبريتورز
+      const operatorTotals = {};   // operator -> {profit, commission}
+
+      records.forEach(s => {
+        const ym = getYearMonthFromFileCode(s.fileCode);
+        if (!ym) return;
+        const operator = (s.guideName || '-').trim();
+        const calcs = this.calculateSettlementValues(s.revenue, s.expenses, s.exchangeRate, s.fileType);
+        if (!operatorTotals[operator]) operatorTotals[operator] = { profit: 0, commission: 0 };
+        operatorTotals[operator].profit += calcs.profit;
+        operatorTotals[operator].commission += calcs.commissionAmount;
+      });
+
+      filtered.forEach(s => {
+        const ym = getYearMonthFromFileCode(s.fileCode);
+        if (!ym) return; // رقم ملف بصيغة غير صحيحة، مش هيدخل في التحليل
+        const operator = (s.guideName || '-').trim();
+        const key = operator + '|' + ym.sortKey;
+        const calcs = this.calculateSettlementValues(s.revenue, s.expenses, s.exchangeRate, s.fileType);
+
+        if (!profitGroups[key]) profitGroups[key] = { operator, label: ym.label, sortKey: ym.sortKey, fileCount: 0, totalProfit: 0 };
+        profitGroups[key].fileCount += 1;
+        profitGroups[key].totalProfit += calcs.profit;
+
+        if (!commissionGroups[key]) commissionGroups[key] = { operator, label: ym.label, sortKey: ym.sortKey, totalPax: 0, totalCommission: 0 };
+        commissionGroups[key].totalPax += (s.paxCount || 0);
+        commissionGroups[key].totalCommission += calcs.commissionAmount;
+      });
+
+      const sortRows = (groups) => Object.values(groups).sort((a, b) =>
+        a.operator.localeCompare(b.operator, 'ar') || a.sortKey.localeCompare(b.sortKey)
+      );
+      const profitRows = sortRows(profitGroups);
+      const commissionRows = sortRows(commissionGroups);
+
+      // ---- بطاقات الإحصائيات السريعة (حسب الفلتر الحالي) ----
+      const totalFiles = profitRows.reduce((sum, r) => sum + r.fileCount, 0);
+      const totalProfit = profitRows.reduce((sum, r) => sum + r.totalProfit, 0);
+      const totalPax = commissionRows.reduce((sum, r) => sum + r.totalPax, 0);
+      const totalCommission = commissionRows.reduce((sum, r) => sum + r.totalCommission, 0);
+      if ($('anStatFiles')) $('anStatFiles').innerText = totalFiles.toLocaleString();
+      if ($('anStatProfit')) $('anStatProfit').innerText = fmt(totalProfit);
+      if ($('anStatAvgProfit')) $('anStatAvgProfit').innerText = totalFiles > 0 ? fmt(totalProfit / totalFiles) : '-';
+      if ($('anStatCommission')) $('anStatCommission').innerText = fmt(totalCommission);
+      if ($('anStatPax')) $('anStatPax').innerText = totalPax.toLocaleString();
+      if ($('anStatAvgCommission')) $('anStatAvgCommission').innerText = totalPax > 0 ? fmt(totalCommission / totalPax) : '-';
+
+      // ---- جدول 1: الربح حسب الشهر (+ متوسط الربح للملف، محسوب من عدد الملفات داخليًا من غير ما نعرضه كعمود) ----
+      if (profitRows.length === 0) {
+        profitBody.innerHTML = '<tr><td colspan="4" style="text-align:center;">لا توجد بيانات</td></tr>';
+      } else {
+        let html = ''; let lastOp = null; let opFileCount = 0; let opProfit = 0;
+        let grandFiles = 0; let grandProfit = 0;
+        const flushSubtotal = () => {
+          if (lastOp === null) return;
+          const avg = opFileCount > 0 ? opProfit / opFileCount : 0;
+          html += `<tr style="font-weight:700; background:#f8fafc;"><td colspan="2">إجمالي ${escapeHTML(lastOp)}</td><td>${fmt(opProfit)}</td><td>${fmt(avg)}</td></tr>`;
+        };
+        profitRows.forEach(r => {
+          if (r.operator !== lastOp) { flushSubtotal(); lastOp = r.operator; opFileCount = 0; opProfit = 0; }
+          const avg = r.fileCount > 0 ? r.totalProfit / r.fileCount : 0;
+          html += `<tr><td>${escapeHTML(r.operator)}</td><td>${escapeHTML(r.label)}</td><td>${fmt(r.totalProfit)}</td><td>${fmt(avg)}</td></tr>`;
+          opFileCount += r.fileCount; opProfit += r.totalProfit;
+          grandFiles += r.fileCount; grandProfit += r.totalProfit;
+        });
+        flushSubtotal();
+        const grandAvg = grandFiles > 0 ? grandProfit / grandFiles : 0;
+        html += `<tr style="font-weight:700; background:#eef2ff;"><td colspan="2">الإجمالي العام</td><td>${fmt(grandProfit)}</td><td>${fmt(grandAvg)}</td></tr>`;
+        profitBody.innerHTML = html;
+      }
+
+      // ---- جدول 2: مبلغ العمولة حسب الشهر (+ متوسط العمولة للفرد، محسوب من عدد الأفراد داخليًا من غير ما نعرضه كعمود) ----
+      if (commissionRows.length === 0) {
+        commissionBody.innerHTML = '<tr><td colspan="4" style="text-align:center;">لا توجد بيانات</td></tr>';
+      } else {
+        let html = ''; let lastOp = null; let opPax = 0; let opCommission = 0;
+        let grandPax = 0; let grandCommission = 0;
+        const flushSubtotal = () => {
+          if (lastOp === null) return;
+          const avg = opPax > 0 ? opCommission / opPax : 0;
+          html += `<tr style="font-weight:700; background:#f8fafc;"><td colspan="2">إجمالي ${escapeHTML(lastOp)}</td><td style="color:#16a34a;">${fmt(opCommission)}</td><td>${fmt(avg)}</td></tr>`;
+        };
+        commissionRows.forEach(r => {
+          if (r.operator !== lastOp) { flushSubtotal(); lastOp = r.operator; opPax = 0; opCommission = 0; }
+          const avg = r.totalPax > 0 ? r.totalCommission / r.totalPax : 0;
+          html += `<tr><td>${escapeHTML(r.operator)}</td><td>${escapeHTML(r.label)}</td><td style="color:#16a34a;">${fmt(r.totalCommission)}</td><td>${fmt(avg)}</td></tr>`;
+          opPax += r.totalPax; opCommission += r.totalCommission;
+          grandPax += r.totalPax; grandCommission += r.totalCommission;
+        });
+        flushSubtotal();
+        const grandAvg = grandPax > 0 ? grandCommission / grandPax : 0;
+        html += `<tr style="font-weight:700; background:#eef2ff;"><td colspan="2">الإجمالي العام</td><td style="color:#16a34a;">${fmt(grandCommission)}</td><td>${fmt(grandAvg)}</td></tr>`;
+        commissionBody.innerHTML = html;
+      }
+
+      // نحتفظ بآخر بيانات معروضة (بعد تطبيق فلتر الأوبريتور) عشان نصدّرها لإكسيل بنفس الفلتر الحالي
+      this._lastAnalysisProfitRows = profitRows;
+      this._lastAnalysisCommissionRows = commissionRows;
+      this._lastAnalysisOperatorFilter = opSelect.value || 'كل الأوبريتورز';
+
+      this.renderSettlementAnalysisCharts(profitRows, commissionRows, operatorTotals);
+    },
+
+    // تصدير جدولي تحليل البيانات (الربح + العمولة) لملف إكسيل واحد بشيتين، بنفس فلتر الأوبريتور المطبّق حاليًا
+    exportSettlementAnalysis() {
+      const profitRows = this._lastAnalysisProfitRows || [];
+      const commissionRows = this._lastAnalysisCommissionRows || [];
+      if (profitRows.length === 0 && commissionRows.length === 0) return showToast('لا توجد بيانات للتصدير', 'error');
+
+      const fmt2 = (n) => Math.round((n || 0) * 100) / 100;
+
+      const buildSheetRows = (rows, valueKeys) => {
+        // valueKeys: { countKey, amountKey, amountLabel, avgLabel } — العدد (ملفات/أفراد) بيتحسب بيه المتوسط فقط من غير ما يتعرض كعمود
+        const out = [];
+        let lastOp = null, opCount = 0, opAmount = 0, grandCount = 0, grandAmount = 0;
+        const flushSubtotal = () => {
+          if (lastOp === null) return;
+          out.push({ "الأوبريتور": 'إجمالي ' + lastOp, "الشهر": '', [valueKeys.amountLabel]: fmt2(opAmount), [valueKeys.avgLabel]: opCount > 0 ? fmt2(opAmount / opCount) : 0 });
+        };
+        rows.forEach(r => {
+          if (r.operator !== lastOp) { flushSubtotal(); lastOp = r.operator; opCount = 0; opAmount = 0; }
+          const count = r[valueKeys.countKey], amount = r[valueKeys.amountKey];
+          out.push({ "الأوبريتور": r.operator, "الشهر": r.label, [valueKeys.amountLabel]: fmt2(amount), [valueKeys.avgLabel]: count > 0 ? fmt2(amount / count) : 0 });
+          opCount += count; opAmount += amount; grandCount += count; grandAmount += amount;
+        });
+        flushSubtotal();
+        out.push({ "الأوبريتور": 'الإجمالي العام', "الشهر": '', [valueKeys.amountLabel]: fmt2(grandAmount), [valueKeys.avgLabel]: grandCount > 0 ? fmt2(grandAmount / grandCount) : 0 });
+        return out;
+      };
+
+      const profitSheetData = buildSheetRows(profitRows, { countKey: 'fileCount', amountKey: 'totalProfit', amountLabel: 'إجمالي الربح', avgLabel: 'متوسط الربح للملف' });
+      const commissionSheetData = buildSheetRows(commissionRows, { countKey: 'totalPax', amountKey: 'totalCommission', amountLabel: 'مبلغ العمولة', avgLabel: 'متوسط العمولة للفرد' });
+
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(profitSheetData), "تحليل الربح");
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(commissionSheetData), "تحليل العمولة");
+      XLSX.writeFile(wb, "Settlement_Analysis.xlsx");
+    },
+
+    // رسوم بيانية صفحة تحليل البيانات (Chart.js): اتجاه الربح/الملفات/العمولة شهريًا + مقارنة الأوبريتورز
+    renderSettlementAnalysisCharts(profitRows, commissionRows, operatorTotals) {
+      if (typeof Chart === 'undefined') return;
+      this._analysisCharts = this._analysisCharts || {};
+      const palette = ['#2f8cf0', '#16a34a', '#f59e0b', '#dc2626', '#7c3aed', '#0891b2', '#db2777', '#65a30d'];
+      const destroy = (key) => { if (this._analysisCharts[key]) { this._analysisCharts[key].destroy(); delete this._analysisCharts[key]; } };
+
+      // ألوان ثابتة لكل أوبريتور (نفس اللون لنفس الأوبريتور في كل الرسوم، بترتيب الأعلى ربحًا من المخطط الدائري)
+      const opOrder = Object.keys(operatorTotals).sort((a, b) => operatorTotals[b].profit - operatorTotals[a].profit);
+      const colorOf = (op) => palette[opOrder.indexOf(op) % palette.length] || '#64748b';
+
+      // شهور مرتبة زمنيًا (كل الشهور الظاهرة في النطاق المفلتر الحالي)
+      const monthLabels = {}; // sortKey -> label
+      profitRows.forEach(r => { monthLabels[r.sortKey] = r.label; });
+      commissionRows.forEach(r => { monthLabels[r.sortKey] = r.label; });
+      const sortKeys = Object.keys(monthLabels).sort();
+      const labels = sortKeys.map(k => monthLabels[k]);
+
+      // الأوبريتورز الظاهرين فعليًا في البيانات المفلترة حاليًا (مرتبين بنفس ترتيب الألوان)
+      const operatorsInView = opOrder.filter(op => profitRows.some(r => r.operator === op) || commissionRows.some(r => r.operator === op));
+
+      // 1) الربح حسب الشهر — عمود لكل أوبريتور (اسمه ظاهر في الأسطورة)
+      const profitCanvas = $('analysisProfitChart');
+      if (profitCanvas) {
+        destroy('profit');
+        const profitByOpMonth = {}; // operator -> sortKey -> total
+        profitRows.forEach(r => { (profitByOpMonth[r.operator] = profitByOpMonth[r.operator] || {})[r.sortKey] = r.totalProfit; });
+        const datasets = operatorsInView.map(op => ({
+          label: op, backgroundColor: colorOf(op),
+          data: sortKeys.map(k => (profitByOpMonth[op] && profitByOpMonth[op][k]) || 0)
+        }));
+        this._analysisCharts.profit = new Chart(profitCanvas, {
+          type: 'bar',
+          data: { labels, datasets },
+          options: {
+            responsive: true, maintainAspectRatio: false,
+            plugins: { legend: { position: 'bottom' } },
+            scales: {
+              x: { stacked: false },
+              y: { title: { display: true, text: 'الربح' } }
+            }
+          }
+        });
+      }
+
+      // 2) عدد الملفات حسب الشهر — عمود لكل أوبريتور
+      const filesCanvas = $('analysisFilesChart');
+      if (filesCanvas) {
+        destroy('files');
+        const filesByOpMonth = {};
+        profitRows.forEach(r => { (filesByOpMonth[r.operator] = filesByOpMonth[r.operator] || {})[r.sortKey] = r.fileCount; });
+        const datasets = operatorsInView.map(op => ({
+          label: op, backgroundColor: colorOf(op),
+          data: sortKeys.map(k => (filesByOpMonth[op] && filesByOpMonth[op][k]) || 0)
+        }));
+        this._analysisCharts.files = new Chart(filesCanvas, {
+          type: 'bar',
+          data: { labels, datasets },
+          options: {
+            responsive: true, maintainAspectRatio: false,
+            plugins: { legend: { position: 'bottom' } },
+            scales: { y: { beginAtZero: true, ticks: { precision: 0 } } }
+          }
+        });
+      }
+
+      // 3) مبلغ العمولة حسب الشهر — عمود لكل أوبريتور
+      const commissionCanvas = $('analysisCommissionChart');
+      if (commissionCanvas) {
+        destroy('commission');
+        const commissionByOpMonth = {};
+        commissionRows.forEach(r => { (commissionByOpMonth[r.operator] = commissionByOpMonth[r.operator] || {})[r.sortKey] = r.totalCommission; });
+        const datasets = operatorsInView.map(op => ({
+          label: op, backgroundColor: colorOf(op),
+          data: sortKeys.map(k => (commissionByOpMonth[op] && commissionByOpMonth[op][k]) || 0)
+        }));
+        this._analysisCharts.commission = new Chart(commissionCanvas, {
+          type: 'bar',
+          data: { labels, datasets },
+          options: {
+            responsive: true, maintainAspectRatio: false,
+            plugins: { legend: { position: 'bottom' } },
+            scales: {
+              y: { title: { display: true, text: 'العمولة' } }
+            }
+          }
+        });
+      }
+
+      // 4) توزيع الربح حسب الأوبريتور (دائري) — مقارنة شاملة بين كل الأوبريتورز بغض النظر عن الفلتر الحالي، بنفس ألوان الأوبريتورز في باقي الرسوم
+      const shareCanvas = $('analysisShareChart');
+      if (shareCanvas) {
+        destroy('share');
+        this._analysisCharts.share = new Chart(shareCanvas, {
+          type: 'doughnut',
+          data: {
+            labels: opOrder,
+            datasets: [{ data: opOrder.map(o => operatorTotals[o].profit), backgroundColor: opOrder.map(colorOf) }]
+          },
+          options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } } }
+        });
+      }
+    },
+
 
     async saveSettlement() {
       const fileCode = $('fileCode').value.trim();
@@ -1529,18 +2534,27 @@
       const expenses = parseFloat($('settlementExpenses').value) || 0;
       const currency = $('settlementCurrency').value;
       const exchangeRate = parseFloat($('settlementExchangeRate').value) || 0;
+      const paxCount = parseInt($('settlementPaxCount').value) || 0;
+      const fileType = $('settlementFileType').value === 'opt' ? 'opt' : 'normal';
+      const fileName = $('settlementFileName').value.trim();
       const notes = $('settlementNotes').value.trim();
 
       if (!fileCode || !guideName) return showToast('يرجى ادخال كود الملف واسم الأوبريتور', 'error');
+      if (!this.isValidSettlementFileCode(fileCode)) return showToast('صيغة رقم الملف غير صحيحة، المطلوب: سنة وشهر (yyyymm) ثم / ثم رقم الملف — مثال: 202603/145', 'error');
+      if (revenue < 0 || expenses < 0 || exchangeRate < 0) return showToast('لا يمكن إدخال قيمة سالبة في الإيرادات أو المصروفات أو سعر الصرف', 'error');
+      if (paxCount < 0) return showToast('لا يمكن إدخال عدد أفراد سالب', 'error');
+      if (this.isDuplicateSettlement(fileCode, guideName)) {
+        if (!confirm('رقم الملف ده مسجل من قبل لنفس الأوبريتور. هل تريد تسجيل تصفية جديدة بنفس الرقم؟')) return;
+      }
 
       const btn = $('btnSaveSettlement'); btn.disabled = true;
       try {
         await addDoc(collection(db, "settlement_records"), {
-          fileCode, guideName, revenue, expenses, currency, exchangeRate, notes, isApproved: false, isDeleted: false, createdAt: new Date()
+          fileCode, guideName, revenue, expenses, currency, exchangeRate, paxCount, fileType, fileName, notes, isApproved: false, isDeleted: false, createdAt: new Date()
         });
         showToast('تم حفظ التصفية بنجاح', 'success');
         $('fileCode').value = ''; $('guideName').value = ''; $('settlementRevenue').value = ''; $('settlementExpenses').value = '';
-        $('settlementCurrency').value = 'USD'; $('settlementExchangeRate').value = ''; $('settlementNotes').value = '';
+        $('settlementCurrency').value = 'USD'; $('settlementExchangeRate').value = ''; $('settlementPaxCount').value = ''; $('settlementFileType').value = 'normal'; $('settlementFileName').value = ''; this.updateSettlementRateHint('settlementFileType','settlementRateHint'); $('settlementNotes').value = '';
       } catch(e) { showToast(e.message, 'error'); }
       finally { btn.disabled = false; }
     },
@@ -1574,7 +2588,12 @@
       $('editSettlementExpenses').value = item.expenses || '';
       $('editSettlementCurrency').value = item.currency || 'USD';
       $('editSettlementExchangeRate').value = item.exchangeRate || '';
+      $('editSettlementPaxCount').value = (item.paxCount != null) ? item.paxCount : '';
+      $('editSettlementFileType').value = (item.fileType === 'opt') ? 'opt' : 'normal';
+      this.updateSettlementRateHint('editSettlementFileType', 'editSettlementRateHint');
+      $('editSettlementFileName').value = item.fileName || '';
       $('editSettlementNotes').value = item.notes || '';
+      this.previewSettlementMonth('editFileCode', 'editFileCodeMonthHint');
       $('editSettlementModal').style.display = 'flex';
     },
 
@@ -1588,11 +2607,20 @@
       const expenses = parseFloat($('editSettlementExpenses').value) || 0;
       const currency = $('editSettlementCurrency').value;
       const exchangeRate = parseFloat($('editSettlementExchangeRate').value) || 0;
+      const paxCount = parseInt($('editSettlementPaxCount').value) || 0;
+      const fileType = $('editSettlementFileType').value === 'opt' ? 'opt' : 'normal';
+      const fileName = $('editSettlementFileName').value.trim();
       const notes = $('editSettlementNotes').value.trim();
 
       if (!fileCode || !guideName) return showToast('يرجى استكمال البيانات', 'error');
+      if (!this.isValidSettlementFileCode(fileCode)) return showToast('صيغة رقم الملف غير صحيحة، المطلوب: سنة وشهر (yyyymm) ثم / ثم رقم الملف — مثال: 202603/145', 'error');
+      if (revenue < 0 || expenses < 0 || exchangeRate < 0) return showToast('لا يمكن إدخال قيمة سالبة في الإيرادات أو المصروفات أو سعر الصرف', 'error');
+      if (paxCount < 0) return showToast('لا يمكن إدخال عدد أفراد سالب', 'error');
+      if (this.isDuplicateSettlement(fileCode, guideName, id)) {
+        if (!confirm('رقم الملف ده مسجل من قبل لنفس الأوبريتور. هل تريد المتابعة؟')) return;
+      }
       try {
-        await updateDoc(doc(db, "settlement_records", id), { fileCode, guideName, revenue, expenses, currency, exchangeRate, notes });
+        await updateDoc(doc(db, "settlement_records", id), { fileCode, guideName, revenue, expenses, currency, exchangeRate, paxCount, fileType, fileName, notes });
         showToast('تم تعديل التصفية بنجاح', 'success');
         this.closeSettlementEditModal();
       } catch(e) { showToast(e.message, 'error'); }
@@ -1602,11 +2630,12 @@
       const active = this.currentSettlements.filter(s => !s.isApproved);
       if (active.length === 0) return showToast('لا توجد بيانات للتصدير', 'error');
       const data = active.map((item, idx) => {
-        const calcs = this.calculateSettlementValues(item.revenue, item.expenses, item.exchangeRate);
+        const calcs = this.calculateSettlementValues(item.revenue, item.expenses, item.exchangeRate, item.fileType);
         return {
-          "م": idx + 1, "كود الملف": item.fileCode, "اسم الأوبريتور": item.guideName,
+          "م": idx + 1, "كود الملف": item.fileCode, "الشهر": getMonthNameFromFileCode(item.fileCode), "اسم الأوبريتور": item.guideName, "اسم الملف": (item.fileName || ''), "عدد الأفراد": (item.paxCount != null ? item.paxCount : ''),
+          "نوع الملف": (item.fileType === 'opt' ? 'OPT' : 'عادي'),
           "الإيرادات": calcs.revenue, "المصروفات": calcs.expenses, "الربح": calcs.profit,
-          "الصافي بعد الضريبة": calcs.netAfterTax, "نسبة العمولة": "10%", "مبلغ العمولة": calcs.commissionAmount,
+          "الصافي بعد الضريبة": calcs.netAfterTax, "نسبة العمولة": calcs.commissionRatePercent + '%', "مبلغ العمولة": calcs.commissionAmount,
           "ملاحظات": item.notes || ''
         };
       });
@@ -1644,11 +2673,12 @@
       const archived = this.currentSettlements.filter(s => s.isApproved);
       if (archived.length === 0) return showToast('لا توجد بيانات في الأرشيف للتصدير', 'error');
       const data = archived.map((item, idx) => {
-        const calcs = this.calculateSettlementValues(item.revenue, item.expenses, item.exchangeRate);
+        const calcs = this.calculateSettlementValues(item.revenue, item.expenses, item.exchangeRate, item.fileType);
         return {
-          "م": idx + 1, "كود الملف": item.fileCode, "اسم الأوبريتور": item.guideName,
+          "م": idx + 1, "كود الملف": item.fileCode, "الشهر": getMonthNameFromFileCode(item.fileCode), "اسم الأوبريتور": item.guideName, "اسم الملف": (item.fileName || ''), "عدد الأفراد": (item.paxCount != null ? item.paxCount : ''),
+          "نوع الملف": (item.fileType === 'opt' ? 'OPT' : 'عادي'),
           "الإيرادات": calcs.revenue, "المصروفات": calcs.expenses, "الربح": calcs.profit,
-          "الصافي بعد الضريبة": calcs.netAfterTax, "نسبة العمولة": "10%", "مبلغ العمولة": calcs.commissionAmount,
+          "الصافي بعد الضريبة": calcs.netAfterTax, "نسبة العمولة": calcs.commissionRatePercent + '%', "مبلغ العمولة": calcs.commissionAmount,
           "ملاحظات": item.notes || '', "الحالة": "معتمد"
         };
       });
@@ -1660,8 +2690,8 @@
       let total = 0;
       const trs = document.querySelectorAll("#settlementsTable tbody tr");
       trs.forEach(tr => {
-        if (tr.style.display !== 'none' && tr.children.length > 8) {
-          const valStr = tr.children[8].innerText.replace(/,/g, '');
+        if (tr.style.display !== 'none' && tr.children.length > 12) {
+          const valStr = tr.children[12].innerText.replace(/,/g, '');
           const val = parseFloat(valStr) || 0;
           total += val;
         }
@@ -1674,8 +2704,8 @@
       let total = 0;
       const trs = document.querySelectorAll("#settlementsArchiveTable tbody tr");
       trs.forEach(tr => {
-        if (tr.style.display !== 'none' && tr.children.length > 8) {
-          const valStr = tr.children[8].innerText.replace(/,/g, '');
+        if (tr.style.display !== 'none' && tr.children.length > 12) {
+          const valStr = tr.children[12].innerText.replace(/,/g, '');
           const val = parseFloat(valStr) || 0;
           total += val;
         }
@@ -1704,29 +2734,14 @@
       if ($('mDashTotalAviation')) $('mDashTotalAviation').innerText = totalAviation.toLocaleString();
 
       // إجمالي عدد التذاكر الفعلية (الرصيد المتبقي الصالح لكل المزارات مجمّعة) = الإضافة - الصرف - المنتهي الصلاحية
-      const todayStart = new Date(new Date().toDateString());
-      const ticketGroups = {};
-      this.currentTickets.forEach(t => {
-        const name = (t.ticketName || '').trim() || 'بدون اسم مزار';
-        if (!ticketGroups[name]) ticketGroups[name] = { added: 0, deducted: 0, expired: 0 };
-        const qty = parseFloat(t.qty) || 0;
-        if (t.action === 'صرف') {
-          ticketGroups[name].deducted += qty;
-        } else {
-          ticketGroups[name].added += qty;
-          if (t.expiryDate) {
-            const expiryDateObj = new Date(t.expiryDate);
-            if (expiryDateObj < todayStart) ticketGroups[name].expired += qty;
-          }
-        }
-      });
+      const ticketStock = this.computeTicketStock().byName;
       let totalTickets = 0;
-      Object.values(ticketGroups).forEach(g => { totalTickets += (g.added - g.deducted - g.expired); });
+      Object.values(ticketStock).forEach(g => { totalTickets += g.balance; });
       if ($('mDashTotalTickets')) $('mDashTotalTickets').innerText = totalTickets.toLocaleString();
 
       let totalCommissions = 0;
       this.currentSettlements.forEach(s => {
-        const calcs = this.calculateSettlementValues(s.revenue, s.expenses, s.exchangeRate);
+        const calcs = this.calculateSettlementValues(s.revenue, s.expenses, s.exchangeRate, s.fileType);
         totalCommissions += calcs.commissionAmount;
       });
       if ($('mDashTotalSettlementCommissions')) $('mDashTotalSettlementCommissions').innerText = totalCommissions.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
@@ -1745,6 +2760,7 @@
   };
 
   window.App = App;
+  window.showToast = showToast;
 
   let appInitialized = false;
   const initAppOnce = () => {
